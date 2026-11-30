@@ -298,9 +298,12 @@ permitted; when sequences are present, metadata identifies the final one as the
 authoritative validation boundary.
 
 When a complete EDF validation sequence is found, triggers before the first
-complete sequence are excluded as startup noise. Valid triggers between
-validation sequences remain available for restart alignment. Without a complete
-validation sequence, leading triggers retain the existing partial-cycle checks.
+complete sequence are excluded as startup noise. Task markers other than `63`
+and `64` before the final validation sequence are also excluded. Valid `63`/`64`
+triggers between validation sequences remain available for restart alignment.
+Unexpected mapped trigger types after the final validation still fail. Without
+a complete validation sequence, leading triggers retain the existing partial-cycle
+checks.
 
 Trigger times in both systems use MATLAB's one-based sample convention:
 

@@ -106,17 +106,19 @@ end
 function testEdfLowCodeAfterValidationStillFails(testCase)
 validation_type = ["1"; "2"; "4"; "8"; "16"; "32"; "64"];
 alignment_type = [repmat("64", 4, 1); repmat("63", 6, 1)];
-[eeg_input, edf_input] = build_inputs([], strings(0, 1), ...
-    [validation_type; alignment_type; "1"]);
+for validation_count = 1:2
+    [eeg_input, edf_input] = build_inputs([], strings(0, 1), ...
+        [repmat([validation_type; alignment_type], validation_count, 1); "1"]);
 
-caught_message = '';
-try
-    extract_triggers(eeg_input, edf_input);
-catch caught_error
-    caught_message = caught_error.message;
+    caught_message = '';
+    try
+        extract_triggers(eeg_input, edf_input);
+    catch caught_error
+        caught_message = caught_error.message;
+    end
+    verifyEqual(testCase, caught_message, ...
+        'Unexpected EDF trigger type(s) remain after filtering.')
 end
-verifyEqual(testCase, caught_message, ...
-    'Unexpected EDF trigger type(s) remain after filtering.')
 end
 
 function testEdfLowCodeWithoutValidationStillFails(testCase)
@@ -160,6 +162,30 @@ verifyEqual(testCase, ...
     numel(pre_authoritative_type))
 verifyEqual(testCase, edf_output.event_table.type, ...
     [pre_authoritative_type; post_authoritative_type])
+end
+
+function testEdfIgnoresTaskCodesBeforeFinalValidation(testCase)
+validation_type = ["1"; "2"; "4"; "8"; "16"; "32"; "64"];
+earlier_task_type = [ ...
+    "2"; "2"; repmat("64", 4, 1); "4"; "4"; ...
+    repmat("63", 3, 1); "1"; "8"; "16"];
+alignment_type = [repmat("64", 4, 1); repmat("63", 6, 1)];
+[eeg_input, edf_input] = build_inputs([], strings(0, 1), ...
+    [validation_type; earlier_task_type; validation_type; alignment_type]);
+
+[~, edf_output] = extract_triggers(eeg_input, edf_input);
+
+expected_rows = [10:13, 16:18, 29:38]';
+verifyEqual(testCase, edf_output.event_table.type, ...
+    [repmat("64", 4, 1); repmat("63", 3, 1); alignment_type])
+verifyEqual(testCase, edf_output.event_table.latency, ...
+    5 + 10 * (expected_rows - 1))
+verifyEqual(testCase, edf_output.pre_authoritative_validation_event_count, 7)
+verifyEqual(testCase, edf_output.validation_sequence_count, 2)
+verifyEqual(testCase, edf_output.validation_sequences.start_latency, [5; 215])
+verifyEqual(testCase, edf_output.validation_sequences.end_latency, [65; 275])
+verifyEqual(testCase, edf_output.last_validation_start_latency, 215)
+verifyEqual(testCase, edf_output.last_validation_end_latency, 275)
 end
 
 function testPairedMarkersAllowFlexibleWordingAndPreserveRawText(testCase)
