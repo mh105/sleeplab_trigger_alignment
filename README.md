@@ -44,6 +44,11 @@ flowchart LR
 
 ## Pipeline at a glance
 
+Before step 1, [`verify_acquisition_dates.m`](helper_functions/verify_acquisition_dates.m)
+compares the local start dates in the raw HD-EEG CNT and the clinical EDF.
+Different nights can share the same trigger schedule, so trigger agreement
+alone cannot establish that two recordings belong together.
+
 The ten rows below correspond to the progress checklist printed by
 `align_recordings.m`.
 
@@ -84,6 +89,7 @@ checkout is elsewhere.
 The implementation relies on the following Stanford acquisition contract and
 fails early for most violations:
 
+- The unsuffixed CNT and EDF must start on exactly the same calendar date.
 - The HD-EEG `.set` file has a sampling rate of exactly 500 Hz.
 - The clinical EDF contains a channel labeled exactly `C3`, sampled at exactly
   256 Hz.
@@ -129,6 +135,8 @@ construction expects:
 ```text
 <data root returned by SleepEEG_addpath>/
 └── <subject_code>/
+    ├── raw/
+    │   └── <subject_code>_sleep.cnt
     ├── set/
     │   └── <subject_code>_sleep_ds500_Z3.set
     └── clinical/
@@ -138,6 +146,17 @@ construction expects:
 On the current macOS configuration, that data root is
 `~/Dropbox/Active_projects/sas/data`. Subject recordings are external to this
 repository and should not be copied into the checkout.
+
+The date check reads the ANT RF64/RIFF `info` chunk (`StartDate` and
+`StartFraction`) and the EDF fixed header (`dd.MM.yy`, years 1985–2084).
+It skips the signal data and logs the two dates. Both explicit trigger selection
+and Auto stop if a date is missing, unreadable, or different. Start times can
+differ within a day. Starts on opposite sides of midnight fail the check.
+
+For repeat visits, keep the latest night under the filenames above and the
+previous night under `_sleep_bad.cnt` and `_bad.edf`. Alignment always uses the
+unsuffixed pair. If the chosen CNT changes, regenerate the `.set` from that CNT.
+The date check compares the raw headers and cannot identify a stale `.set`.
 
 ## Running the pipeline
 
@@ -759,7 +778,7 @@ new files.
 
 - Use MATLAB row character vectors for the subject code and explicit labels,
   as in `align_recordings('sas_001', 'TcPPG')`. The Auto selector also accepts
-  a MATLAB string scalar and ignores case. The `.set` and clinical EDF
+  a MATLAB string scalar and ignores case. The CNT, `.set`, and clinical EDF
   basenames are fixed from the subject code. Plotting and the external lab-code
   paths remain hard-coded.
 - The top-level function does not stop solely because the matcher reports that
@@ -792,7 +811,8 @@ new files.
 
 ## Tests
 
-The unit tests use primarily synthetic fixtures and cover automatic trigger
+The unit tests use primarily synthetic fixtures and cover CNT and EDF
+acquisition-date checks, automatic trigger
 selection, calibration, native 64 Hz timing and placement, canonical-cycle
 inference, guarded EDF partial-cycle starts, final-validation restarts,
 `9001`/`9002` amplifier interruptions, trigger loss, terminal alignment, segment

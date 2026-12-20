@@ -23,6 +23,7 @@ end
 % Validate override names and format before loading the recordings.
 get_hd_eeg_channel_mapping(channel_overrides);
 
+fn_cnt = fullfile(dataDir, subject_code, 'raw', [subject_code '_sleep.cnt']);
 fn_eeg = fullfile(dataDir, subject_code, 'set', [subject_code '_sleep_ds500_Z3.set']);
 fn_edf = fullfile(dataDir, subject_code, 'clinical', [subject_code, '.edf']);
 clinical_directory = fileparts(fn_edf);
@@ -30,6 +31,10 @@ execution_datetime = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
 alignment_log_file = fullfile(clinical_directory, [subject_code '_alignment_' execution_datetime '.log']);
 diary(alignment_log_file)
 diary_cleanup = onCleanup(@() diary('off'));
+
+% Different nights can have identical trigger schedules. Check both source
+% headers before loading samples, searching for a trigger, or saving plots.
+verify_acquisition_dates(fn_cnt, fn_edf);
 
 edf_eeg_channel_names = {'Fp1', 'Fp2', 'F3', 'F4', 'C3', 'C4', 'O1', 'O2'};
 aligned_eeg_channel_names = [edf_eeg_channel_names, {'M1', 'M2', 'VEOGL'}];
