@@ -61,7 +61,7 @@ The ten rows below correspond to the progress checklist printed by
 | 5 | Truncate HD-EEG channels | `truncate_eeg_segments` | One channels-by-samples array per segment |
 | 6 | Resample the segments | `resample_eeg_segments` | Filtered HD-EEG on the exact EDF sample grid |
 | 7 | Rebuild the full timeline | `concatenate_eeg_segments` | EDF-length array plus a logical mask of matched samples |
-| 8 | Prepare final output channels | `faulty_clinical_detection`, `substitute_eeg_data` | Pathway-specific 12-channel output, bounds report, and trace QA |
+| 8 | Prepare final output channels | `faulty_clinical_detection`, `substitute_eeg_data` | Pathway-specific 12-channel output, optional bounds report, and trace QA |
 | 9 | Run final sanity checks | `sanity_check_spectrogram`, `sanity_check_eog` | Spectrogram and EOG comparison figures |
 | 10 | Write the aligned EDF | `blockEdfWrite` | `<clinical-name>_aligned.edf` |
 
@@ -182,6 +182,9 @@ align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
 
 % Or specify multiple replacements in one two-column cell array:
 align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'; 'C4', 'RR5'})
+
+% Keep the default channels and skip the step 8 voltage percentage check.
+align_recordings('sas_028', 'TcPPG', {}, true)
 ```
 
 The optional third argument, `channel_overrides`, has one replacement per row:
@@ -190,6 +193,16 @@ second. Each entry must be a nonempty row character vector. Unspecified
 channels retain their defaults; omitting this argument or passing `{}` keeps
 the complete default mapping. Overrides change source selection while keeping
 the aligned channel names and EDF output labels unchanged.
+
+The optional fourth argument, `no_bound_check`, defaults to `false`. Set it to
+`true` to skip the step 8 calculation, report, and 5% stop for samples outside
+the EDF voltage range. The log records this choice. Acquisition dates, trigger
+matching, clock drift, mastoid fault detection, header and finite-value checks,
+and all QA plots still run.
+
+**This option writes the full recording.** It does not select a usable time
+window or repair artifacts. The EDF limits stay fixed, so samples beyond those
+limits can clip on export. Review the recording before using individual intervals.
 
 The function prints a ten-step progress checklist, writes a timestamped log,
 saves diagnostic PNGs in the subject's `clinical` directory, and writes the
@@ -650,7 +663,7 @@ twice.
 Before substitution, the helper validates that all 12 direct labels occur
 exactly once, are `uV` channels with a common samples-per-record value, and
 share valid physical and int16 digital limits. It does not modify those limits.
-After substitution, it prints a 12-row table in the fixed order `Fp1`, `Fp2`,
+By default, it prints a 12-row table after substitution in the order `Fp1`, `Fp2`,
 `F3`, `F4`, `C3`, `C4`, `O1`, `O2`, `M1`, `M2`, `E1`, `E2`. The table records
 each channel's pathway-specific output derivation, shared physical limits, and
 the percentage strictly outside those limits within matched samples only.
@@ -661,7 +674,9 @@ The step-8 figure still plots every output sample in all 12 rows, with dotted
 native physical bounds and y-limits extending 500 uV beyond them. The helper
 prints the table and creates the requested figure before rejecting any channel
 whose matched-sample percentage exceeds 5%. This error stops aligned EDF writing
-and leaves the figure open for inspection.
+and leaves the figure open for inspection. With `no_bound_check=true`, the
+helper still plots the bounds and returns `[]` for its third output,
+`percent_outside_bounds`.
 
 </details>
 
@@ -790,9 +805,9 @@ new files.
   supported shorter/longer terminal cases still anchor and pad or truncate.
 - HD-EEG and EDF replacement channels are assumed to use compatible physical
   units. No unit conversion is performed. The 12 direct montage channels retain
-  their native shared physical and digital limits. The helper reports all 12
-  channels against those bounds using matched samples only, and the entry point
-  stops before writing if any channel exceeds 5% outside the bounds.
+  their native shared physical and digital limits. By default the helper reports
+  the percentage outside those limits for each channel using matched samples
+  only. Alignment stops before writing if any percentage exceeds 5%.
 - Other signal-header fields, including transducer and prefilter descriptions,
   also remain those of the original clinical channels and may not describe the
   substituted HD-EEG source.
@@ -812,13 +827,14 @@ new files.
 ## Tests
 
 The unit tests use primarily synthetic fixtures and cover CNT and EDF
-acquisition-date checks, automatic trigger
-selection, calibration, native 64 Hz timing and placement, canonical-cycle
+acquisition-date checks, automatic trigger selection, calibration, native
+64 Hz timing and placement, canonical-cycle
 inference, guarded EDF partial-cycle starts, final-validation restarts,
 `9001`/`9002` amplifier interruptions, trigger loss, terminal alignment, segment
 construction and linear-drift validation, exact EDF-grid resampling, filter
 response, zero padding and matched-sample masks, faulty-clinical detection,
-both channel-substitution pathways, QA plots, and PNG export naming.
+both channel-substitution pathways, the optional bounds check, QA plots,
+and PNG export naming.
 
 One matcher regression uses the tracked, trigger-event-only fixture
 `tests/sas_023_trigger_event_tables.mat`. Raw subject recordings and subject

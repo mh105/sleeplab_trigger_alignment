@@ -1,7 +1,9 @@
-function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides)
+function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides, no_bound_check)
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
 % Use align_recordings('sas_058', 'Auto') to find and scale the EDF trigger.
 % Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
+% Set no_bound_check to true to skip only the step 8 output voltage
+% percentage check. The EDF can clip samples beyond its physical limits.
 
 if nargin < 2 || isempty(trig_channel)
     trig_channel = 'TcPPG';
@@ -9,6 +11,11 @@ end
 if nargin < 3
     channel_overrides = {};
 end
+if nargin < 4
+    no_bound_check = false;
+end
+assert(islogical(no_bound_check) && isscalar(no_bound_check), ...
+    'align_recordings:InvalidBoundFlag', 'no_bound_check must be a logical scalar.')
 
 figure_cleanup = {};
 
@@ -127,7 +134,9 @@ mark_step_done(7);
 
 %% Insert the concatenated EEG channel data into EDF file
 % Detect whether clinical M1/M2 are faulty and prepare 12 output channels without changing headers.
-[signalCell_final, sanity_figure_handle] = substitute_eeg_data(aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, signalHeader_all, signalCell_all, matched_edf_sample_mask, true);
+[signalCell_final, sanity_figure_handle] = substitute_eeg_data( ...
+    aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
+    signalHeader_all, signalCell_all, matched_edf_sample_mask, true, no_bound_check);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 8, 'scalp_substitution');
 mark_step_done(8);
 
