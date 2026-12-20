@@ -1,6 +1,6 @@
 function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides)
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
-% Last edit by Alex He 10/24/2026
+% Use align_recordings('sas_058', 'Auto') to find and scale the EDF trigger.
 % Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
 
 if nargin < 2 || isempty(trig_channel)
@@ -53,9 +53,18 @@ fprintf('  [%s] %2d/%d  [ ] Ready\n', repmat('-', 1, progress_step_count), 0, pr
 
 %% Load all data
 % 1) Load the trigger channel from EDF file
-[header, signalHeader, signalCell] = SleepEEG_loadedf(fn_edf, {trig_channel});
-trigger_Fs = signalHeader.samples_in_record ./ header.data_record_duration;
-assert(trigger_Fs == 128, 'EDF trigger channel sampling rate is different from 128Hz.')
+use_auto = strcmpi(trig_channel, 'Auto');
+auto_label = '';
+if use_auto
+    % Reuse the original EDF at step 3. Only signalCell{1} is rescaled.
+    [header_all, signalHeader_all, signalCell_all] = SleepEEG_loadedf(fn_edf);
+    [signalCell, trigger_Fs, auto_label] = auto_trig_channel( ...
+        header_all, signalHeader_all, signalCell_all);
+else
+    [header, signalHeader, signalCell] = SleepEEG_loadedf(fn_edf, {trig_channel});
+    trigger_Fs = signalHeader.samples_in_record ./ header.data_record_duration;
+    assert(trigger_Fs == 128, 'EDF trigger channel sampling rate is different from 128Hz.')
+end
 mark_step_done(1);
 
 % 2) Load the HD-EEG data so we can get the trigger events
@@ -66,13 +75,15 @@ eeg_Fs = EEG.srate;
 assert(eeg_Fs == 500, 'EEG sampling rate is different from 500Hz.')
 mark_step_done(2);
 
-% 3) Load all channels from EDF file
-[header_all, signalHeader_all, signalCell_all] = SleepEEG_loadedf(fn_edf);
+% 3) Load all channels from EDF file if not already loaded during the search
+if ~use_auto
+    [header_all, signalHeader_all, signalCell_all] = SleepEEG_loadedf(fn_edf);
+end
 c3_index = strcmp({signalHeader_all.signal_labels}, 'C3');
 edf_Fs = signalHeader_all(c3_index).samples_in_record / header_all.data_record_duration;
 assert(edf_Fs == 256, 'EDF sampling rate is different from 256Hz.')
 assert(numel(signalCell{1}) / numel(signalCell_all{c3_index}) == trigger_Fs / edf_Fs, 'Ratio of channel lengths does not match ratio of sampling rates.')
-sanity_figure_handle = sanity_plot_EDF_data(signalHeader_all, signalCell_all, signalCell{1}, edf_Fs, trigger_Fs);
+sanity_figure_handle = sanity_plot_EDF_data(signalHeader_all, signalCell_all, signalCell{1}, edf_Fs, trigger_Fs, auto_label);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 3, 'clinical_trigger_c3_m1_e2');
 mark_step_done(3);
 

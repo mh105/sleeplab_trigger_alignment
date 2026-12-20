@@ -8,6 +8,21 @@ addpath(project_path)
 addpath(fullfile(project_path, 'helper_functions'))
 end
 
+function testAutoPlotIdentifiesSourceAndWorkingScale(testCase)
+headers = struct('signal_labels', {'C3', 'M1', 'E2'});
+signals = repmat({zeros(256, 1)}, 1, 3);
+visibility = get(groot, 'defaultFigureVisible');
+visibility_cleanup = onCleanup(@() set(groot, 'defaultFigureVisible', visibility));
+set(groot, 'defaultFigureVisible', 'off')
+fig = sanity_plot_EDF_data(headers, signals, zeros(64, 1), 256, 64, 'PAP Leak');
+figure_cleanup = onCleanup(@() delete(fig));
+line = findall(fig, 'Type', 'line', 'DisplayName', 'EDF trigger channel');
+ax = ancestor(line, 'axes');
+verifyEqual(testCase, line.XData, (0:63)/64)
+verifyEqual(testCase, ax.YLabel.String, 'TcPPG scale')
+verifySubstring(testCase, ax.Title.String, 'PAP Leak, 64 Hz')
+end
+
 function testPlotsClinicalChannelsAndTriggerOnLinkedNativeGrids(testCase)
 signalHeader_all = struct('signal_labels', ...
     {'M1', 'Decoy', 'E2', 'C3'});

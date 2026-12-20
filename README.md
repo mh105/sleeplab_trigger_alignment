@@ -49,7 +49,7 @@ The ten rows below correspond to the progress checklist printed by
 
 | Step | Stage | Main code | Result |
 | ---: | --- | --- | --- |
-| 1 | Load the EDF trigger channel | `SleepEEG_loadedf` | Trigger trace and trigger-channel sampling rate |
+| 1 | Load or find the EDF trigger channel | `SleepEEG_loadedf`, `auto_trig_channel` | Trigger trace and native trigger sampling rate |
 | 2 | Load the HD-EEG recording | `ANT_interface_loadset` | EEGLAB `EEG` structure at 500 Hz |
 | 3 | Load the clinical EDF | `SleepEEG_loadedf` | Complete EDF and 256 Hz scalp-channel clock |
 | 4 | Extract and match triggers | `extract_triggers`, `match_triggers`, `extract_segments` | Table of trustworthy continuous segments |
@@ -87,8 +87,10 @@ fails early for most violations:
 - The HD-EEG `.set` file has a sampling rate of exactly 500 Hz.
 - The clinical EDF contains a channel labeled exactly `C3`, sampled at exactly
   256 Hz.
-- The selected EDF trigger channel is sampled at exactly 128 Hz. The optional
-  `trig_channel` argument defaults to `TcPPG`.
+- The optional `trig_channel` argument defaults to `TcPPG`. Explicit channel
+  names require a 128 Hz signal on the usual trigger scale. `'Auto'` supports
+  native trigger rates of at least 64 Hz that divide the 256 Hz scalp rate
+  exactly (64, 128, or 256 Hz for one-second records).
 - After impedance events, `boundary` events, `1000` manual annotations, and
   `9001`/`9002` amplifier markers are excluded, the first remaining HD-EEG
   events are the validation sequence `1, 2, 4, 8, 16, 32, 64`.
@@ -120,7 +122,7 @@ code update and corresponding tests.
 
 ## Expected data layout
 
-Run the pipeline from the repository root. `SleepEEG_addpath(matlabroot)`
+Run the pipeline from the repository root. `SleepEEG_addpath(matlabroot, 'sas')`
 selects the external subject-data root; beneath that root, the current path
 construction expects:
 
@@ -134,7 +136,7 @@ construction expects:
 ```
 
 On the current macOS configuration, that data root is
-`~/Dropbox/Active_projects/EEG/data`. Subject recordings are external to this
+`~/Dropbox/Active_projects/sas/data`. Subject recordings are external to this
 repository and should not be copied into the checkout.
 
 ## Running the pipeline
@@ -143,12 +145,13 @@ repository and should not be copied into the checkout.
    [`align_recordings.m`](align_recordings.m) match your checkout.
 2. Confirm that the paired files follow the subject layout above.
 3. In MATLAB, change into the repository root and pass the subject code as a
-   row character vector. The optional trigger channel must use the same text
-   type:
+   row character vector. Use a row character vector for an explicit trigger
+   label, or pass `'Auto'` to search the EDF.
 
 ```matlab
 cd('/path/to/sleeplab_trigger_alignment')
 align_recordings('sas_001')                  % defaults to TcPPG
+align_recordings('sas_058', 'Auto')          % find the channel and scale its trace
 
 % Or keep the figures open for interactive review:
 figure_cleanup = align_recordings('sas_001', 'TcPPG');
@@ -179,9 +182,10 @@ cleared.
 
 ### 1. Load the EDF trigger channel
 
-The pipeline first loads only the selected trigger channel from the clinical
-EDF. This is the low-memory pass used to recover the trigger waveform and its
-sampling rate.
+By default the pipeline loads only the named channel. Use `'Auto'` when the
+trigger box may have been connected to a different DC input. Auto loads the
+complete EDF once, logs the selected label, rate, and physical limits, and
+reuses the original recording at step 3.
 
 <details>
 <summary><strong>Technical details</strong></summary>
@@ -194,9 +198,31 @@ metadata rather than hard-coded:
 trigger_Fs = signalHeader.samples_in_record ./ header.data_record_duration;
 ```
 
-The selected trace is later stored as `edf_input.DC_trace`; its sample indices
-remain on the **EDF trigger-channel clock**, which can differ from the EDF scalp
-clock.
+In Auto mode [`auto_trig_channel.m`](helper_functions/auto_trig_channel.m)
+examines every non-annotation signal with a usable rate and calibration.
+Each candidate is converted to the numeric TcPPG scale using the **declared
+EDF physical limits**. For example, `PAP Leak` with limits −305 and 310 maps
+to −100 and 100. The working trace is
+
+```matlab
+trace = (physical_trace - physical_min) ./ (physical_max - physical_min) .* 200 - 100;
+```
+
+The search skips traces that never reach the code-64 band. For dense signals
+with more than 1,000 rising threshold crossings and more than one per second
+on average, it first checks for a step from baseline into at least three
+consecutive code-64 samples. It then uses the same EDF decoder and
+canonical-cycle rules as step 4. A candidate must have a repeated 50-trigger
+cycle after the final validation sequence, or across the available trace if
+validation is absent.
+The search stops with an error if no signal qualifies or multiple signals
+qualify. Step 4 still verifies the match against the HD-EEG events.
+
+Only the trigger copy in `signalCell{1}` is scaled. The original clinical
+signals and headers retain their calibration. Trigger indices remain on the
+**native trigger clock**. At 64 Hz, a 50 ms pulse spans three or four samples,
+enough to split joined pulses. The matching tolerance is 31.25 ms and each
+trigger sample interval spans four 256 Hz scalp sample intervals.
 
 </details>
 
@@ -222,9 +248,9 @@ effective rate is derived later from matched EDF anchors.
 
 ### 3. Load the complete clinical EDF
 
-The pipeline then loads every clinical EDF channel. The original EDF supplies
-the authoritative output duration, channel headers, non-EEG signals, and the
-256 Hz scalp-channel sample grid.
+The pipeline loads every clinical EDF channel or reuses the Auto load. The
+original EDF supplies the authoritative output duration, channel headers,
+non-EEG signals, and the 256 Hz scalp-channel sample grid.
 
 <details>
 <summary><strong>Technical details</strong></summary>
@@ -274,10 +300,10 @@ For HD-EEG events it:
 - requires all remaining events to be `63` or `64`; and
 - requires each retained run of `64` events to contain exactly four triggers.
 
-For the EDF trigger waveform it finds contiguous samples above the numeric
-threshold `1` and maps each chunk's maximum loaded value to a trigger code. The
-thresholds are interpreted in the channel's physical units as returned by the
-EDF loader:
+[`extract_edf_triggers.m`](helper_functions/extract_edf_triggers.m) finds
+contiguous samples above the numeric threshold `1` and maps each chunk's peak
+to a trigger code. These thresholds apply to the loaded physical values for
+explicit labels and to the converted working trace for Auto.
 
 | Trigger code | Accepted peak range |
 | ---: | ---: |
@@ -731,10 +757,9 @@ new files.
 
 ## Current limitations
 
-- Both text inputs must currently be MATLAB row character vectors, as in
-  `align_recordings('sas_001', 'TcPPG')`. A string-scalar `subject_code` is not
-  normalized before filename construction, and a string-scalar `trig_channel`
-  fails the external loader's cell-string check. The `.set` and clinical EDF
+- Use MATLAB row character vectors for the subject code and explicit labels,
+  as in `align_recordings('sas_001', 'TcPPG')`. The Auto selector also accepts
+  a MATLAB string scalar and ignores case. The `.set` and clinical EDF
   basenames are fixed from the subject code. Plotting and the external lab-code
   paths remain hard-coded.
 - The top-level function does not stop solely because the matcher reports that
@@ -767,7 +792,8 @@ new files.
 
 ## Tests
 
-The unit tests use primarily synthetic fixtures and cover canonical-cycle
+The unit tests use primarily synthetic fixtures and cover automatic trigger
+selection, calibration, native 64 Hz timing and placement, canonical-cycle
 inference, guarded EDF partial-cycle starts, final-validation restarts,
 `9001`/`9002` amplifier interruptions, trigger loss, terminal alignment, segment
 construction and linear-drift validation, exact EDF-grid resampling, filter

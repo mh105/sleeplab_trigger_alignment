@@ -1,5 +1,5 @@
 function figure_handle = sanity_plot_EDF_data( ...
-    signalHeader_all, signalCell_all, trigger_data, edf_Fs, trigger_Fs)
+    signalHeader_all, signalCell_all, trigger_data, edf_Fs, trigger_Fs, auto_label)
 %SANITY_PLOT_EDF_DATA Plot native clinical EDF and trigger channels.
 %   The trigger, C3, M1, and E2 signals retain their native EDF sampling
 %   grids and are shown on linked time axes over the full recording duration.
@@ -40,8 +40,14 @@ axes_handles(4) = nexttile(layout_handle, 6, [2, 1]);
 plot(axes_handles(1), trigger_time_sec, trigger_data, ...
     'LineWidth', 0.75, ...
     'DisplayName', 'EDF trigger channel');
-ylabel(axes_handles(1), 'mV')
-title(axes_handles(1), 'EDF trigger channel')
+if nargin >= 6 && ~isempty(auto_label)
+    ylabel(axes_handles(1), 'TcPPG scale')
+    title(axes_handles(1), sprintf('EDF trigger channel (%s, %g Hz)', ...
+        auto_label, trigger_Fs), 'Interpreter', 'none')
+else
+    ylabel(axes_handles(1), 'mV')
+    title(axes_handles(1), 'EDF trigger channel')
+end
 
 for channel_i = 1:numel(channel_names)
     axes_i = channel_i + 1;

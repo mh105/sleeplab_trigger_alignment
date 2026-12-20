@@ -32,6 +32,30 @@ verifySize(testCase, resampled{1}, [2 513])
 verifyClass(testCase, resampled{1}, 'double')
 end
 
+function testNative64HzTriggerMapsToInclusiveScalpBounds(testCase)
+% Trigger samples 21 through 149 span two seconds starting at 20/64 s.
+matched_segments = make_segment_table(1000, 128);
+[edf_input, aligned_eeg_channel_names] = make_edf_input(256, 64, 1);
+edf_input.DC_trace = zeros(3 * 64, 1);
+eeg_segment_data = {zeros(1, 1001)};
+eeg_segment_data{1}(501) = 1;
+
+resampled = resample_eeg_segments( ...
+    eeg_segment_data, matched_segments, edf_input, ...
+    aligned_eeg_channel_names);
+[aligned, matched_mask] = concatenate_eeg_segments( ...
+    resampled, matched_segments, edf_input, aligned_eeg_channel_names);
+
+% On the 256 Hz grid the segment starts at sample 81 and ends at 593.
+verifySize(testCase, resampled{1}, [1 513])
+expected_mask = false(1, 3 * 256);
+expected_mask(81:593) = true;
+verifyEqual(testCase, matched_mask, expected_mask)
+verifyEqual(testCase, aligned, [zeros(1, 80), resampled{1}, zeros(1, 175)])
+[~, peak_sample] = max(aligned);
+verifyEqual(testCase, peak_sample, 81 + 256)
+end
+
 function testLinearDriftUsesEdfTimeAxis(testCase)
 eeg_Fs = 500;
 edf_Fs = 256;
