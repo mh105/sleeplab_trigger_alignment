@@ -2,8 +2,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, chann
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
 % Use align_recordings('sas_058', 'Auto') to find and scale the EDF trigger.
 % Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
-% Set no_bound_check to true to skip only the step 8 output voltage
-% percentage check. The EDF can clip samples beyond its physical limits.
+% Set no_bound_check to true to continue past the step 8 threshold of 5%.
+% The voltage report and plot still run. The EDF can clip out-of-range samples.
 
 if nargin < 2 || isempty(trig_channel)
     trig_channel = 'TcPPG';

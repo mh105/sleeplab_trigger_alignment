@@ -240,7 +240,7 @@ verifyError(testCase, @() substitute_eeg_data(inputs{:}, false), ...
 verifyEqual(testCase, findall(groot, 'Type', 'figure'), figures_before)
 end
 
-function testNoBoundCheckKeepsFaultyMastoidReplacementAndPlot(testCase)
+function testNoBoundCheckReportsAndPlotsOverLimitFaultyPath(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
     signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture(100);
 signalCell_all = make_clinical_mastoids_faulty( ...
@@ -258,12 +258,12 @@ set(groot, 'defaultFigureVisible', 'off')
     signalHeader_all, signalCell_all, matched_sample_mask, true, true);
 figure_cleanup = onCleanup(@() delete(figure_handle));
 
-verifyEqual(testCase, percent_outside_bounds, [])
+expected_percent = zeros(12, 1);
+expected_percent(5) = 6;
+verifyEqual(testCase, percent_outside_bounds, expected_percent)
 verifyTrue(testCase, contains(report_output, 'no_bound_check=true'))
-verifyFalse(testCase, contains(report_output, ...
-    'Final output EDF channel bounds report'))
-verifyFalse(testCase, contains(report_output, ...
-    'PercentOutsideBoundsWithinMatchedSamples'))
+expected_sources = [canonical_psg_eeg_channel_names, {'M1', 'M2', 'VEOGL', 'Fp2'}];
+verify_report_rows(testCase, report_output, "Aligned " + string(expected_sources))
 verifyTrue(testCase, contains(report_output, 'Status: FAULTY'))
 c3_edf_index = strcmp({signalHeader_all.signal_labels}, 'C3');
 verifyEqual(testCase, reshape(signalCell_final{c3_edf_index}, 1, []), ...
@@ -275,18 +275,23 @@ end
 
 function testNoBoundCheckPreservesNormalSubstitutionWithoutPlot(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
-    signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture;
+    signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture(100);
+matched_sample_mask(end) = false;
+aligned_eeg_data(strcmp(aligned_eeg_channel_names, 'C3'), [1 end]) = 2000;
 inputs = {aligned_eeg_data, aligned_eeg_channel_names, ...
     edf_eeg_channel_names, signalHeader_all, signalCell_all, ...
     matched_sample_mask, false};
-[~, expected] = capture_substitute_eeg_data(inputs{:});
+[~, expected, ~, expected_percent] = capture_substitute_eeg_data(inputs{:});
 [report_output, signalCell_final, figure_handle, percent_outside_bounds] = ...
     capture_substitute_eeg_data(inputs{:}, true);
 
 verifyTrue(testCase, contains(report_output, 'Status: NORMAL'))
+verifyTrue(testCase, contains(report_output, ...
+    'matched samples only: 99/100, 99.000% coverage'))
 verifyEqual(testCase, signalCell_final, expected)
 verifyEmpty(testCase, figure_handle)
-verifyEqual(testCase, percent_outside_bounds, [])
+verifyEqual(testCase, percent_outside_bounds, expected_percent)
+verifyEqual(testCase, percent_outside_bounds(5), 100 / 99, 'AbsTol', 1e-12)
 end
 
 function testNoBoundCheckStillValidatesHeadersAndFiniteSamples(testCase)

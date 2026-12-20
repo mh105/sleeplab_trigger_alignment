@@ -20,9 +20,9 @@ function [signalCell_final, figure_handle, percent_outside_bounds] = ...
 %   grid. Bounds percentages use only MATCHED_SAMPLE_MASK. The function
 %   plots every sample in all 12 final output EDF channels when requested,
 %   then errors by default when any channel exceeds its bounds in more than
-%   5% of matched samples. NO_BOUND_CHECK=true skips this percentage check
-%   and report, returning [] for PERCENT_OUTSIDE_BOUNDS. All validation and
-%   plotting still apply. SIGNALCELL_ALL remains unchanged.
+%   5% of matched samples. NO_BOUND_CHECK=true disables only that error.
+%   Both modes print the report and return the unrounded percentages in
+%   PERCENT_OUTSIDE_BOUNDS. SIGNALCELL_ALL remains unchanged.
 
 if nargin < 7
     plot_sanity_check = true;
@@ -189,24 +189,20 @@ for channel_i = 1:numel(direct_channel_names)
         direct_channel_names{channel_i})
 end
 
-if no_bound_check
-    percent_outside_bounds = [];
-    outside_bounds_index = [];
-    fprintf(['\nno_bound_check=true. Skipping the output voltage percentage check. ' ...
-        'Samples outside the EDF range may clip when written.\n'])
-else
-    percent_outside_bounds = report_output_bounds( ...
-        output_signals, direct_channel_names, matched_sample_mask, ...
-        physical_min_uV, physical_max_uV, clinical_system_faulty);
-    outside_bounds_index = find(percent_outside_bounds > 5);
-end
+percent_outside_bounds = report_output_bounds( ...
+    output_signals, direct_channel_names, matched_sample_mask, ...
+    physical_min_uV, physical_max_uV, clinical_system_faulty);
 
 if plot_sanity_check
     figure_handle = plot_substitution_sanity_check( ...
         output_signals, direct_channel_names, physical_min_uV, physical_max_uV);
 end
 
-if ~isempty(outside_bounds_index)
+outside_bounds_index = find(percent_outside_bounds > 5);
+if no_bound_check
+    fprintf(['\nno_bound_check=true. The 5%% rejection threshold is disabled. ' ...
+        'Samples outside the EDF range may clip when written.\n'])
+elseif ~isempty(outside_bounds_index)
     outside_bounds_details = arrayfun( ...
         @(channel_i) sprintf('%s=%.6f%%', ...
         direct_channel_names{channel_i}, ...
