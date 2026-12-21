@@ -29,9 +29,11 @@ distinctive interval pattern. The pipeline compares that pattern between the
 two systems, excludes unsafe gaps, and uses every matched pulse in each
 continuous segment to estimate its clock offset and rate.
 
-The optional physiology check measures any residual delay between the
-trigger-based alignment and the original EOG and ECG waveforms. It fits
-each matched segment independently and stops if the evidence is unreliable.
+By default the pipeline estimates the remaining delay and drift from the
+original EOG and ECG waveforms, applies the correction, and verifies the
+resampled signals. Each continuous segment must have reliable timing evidence
+over its usable range. A persistent terminal HD failure can shorten checks
+while preserving the full EDF timeline.
 
 ```mermaid
 flowchart LR
@@ -40,7 +42,7 @@ flowchart LR
     C --> E["Match recurring 63/64<br/>trigger intervals"]
     D --> E
     E --> F["Extract trustworthy<br/>continuous segments"]
-    F --> T["Optionally estimate residual<br/>EOG and ECG delay per segment"]
+    F --> T["Select usable ranges and estimate<br/>EOG and ECG delay per segment"]
     T --> G["Filter and resample HD-EEG<br/>onto the EDF clock"]
     G --> H["Place segments on the full EDF<br/>timeline and zero-fill gaps"]
     H --> I["Detect faulty clinical mastoids<br/>and prepare 12 output channels"]
@@ -62,10 +64,10 @@ The ten rows below correspond to the progress checklist for a full run of
 | 1 | Load or find the EDF trigger channel | `SleepEEG_loadedf`, `auto_trig_channel` | Trigger trace and native trigger sampling rate |
 | 2 | Load the HD-EEG recording | `ANT_interface_loadset` | EEGLAB `EEG` structure at 500 Hz |
 | 3 | Load the clinical EDF | `SleepEEG_loadedf` | Complete EDF and 256 Hz scalp-channel clock |
-| 4 | Match triggers and optionally check physiology | `extract_triggers`, `match_triggers`, `extract_segments`, `measure_physiology_lags`, `fit_physiology_alignment` | Continuous segments and optional timing reports |
+| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `match_triggers`, `extract_segments`, `detect_usable_range`, `measure_physiology_lags`, `fit_physiology_alignment` | Continuous segments, usable ranges and timing reports |
 | 5 | Truncate HD-EEG channels | `truncate_eeg_segments` | One channels-by-samples array per segment |
 | 6 | Resample the segments | `resample_eeg_segments`, `verify_physiology_alignment` | Filtered HD-EEG on the EDF sample grid and an optional check of delivered timing |
-| 7 | Rebuild the full timeline | `concatenate_eeg_segments` | EDF-length array plus a logical mask of matched samples |
+| 7 | Rebuild the full timeline | `concatenate_eeg_segments`, `usable_edf_mask` | EDF-length array plus matched and usable sample masks |
 | 8 | Prepare final output channels | `faulty_clinical_detection`, `substitute_eeg_data` | Pathway-specific 12-channel output, bounds report, and trace QA |
 | 9 | Run final sanity checks | `sanity_check_spectrogram`, `sanity_check_eog` | Spectrogram and EOG comparison figures |
 | 10 | Write the aligned EDF | `blockEdfWrite` | `<clinical-name>_aligned.edf` |
@@ -99,7 +101,7 @@ fails early for most violations:
 - The clinical EDF contains a channel labeled exactly `C3`, sampled at exactly
   256 Hz.
 - The optional `trig_channel` argument defaults to `TcPPG`. Explicit channel
-  names require a 128 Hz signal on the usual trigger scale. `'Auto'` supports
+  names require a 128 Hz signal on the usual trigger scale. `'auto'` supports
   native trigger rates of at least 64 Hz that divide the 256 Hz scalp rate
   exactly (64, 128, or 256 Hz for one-second records).
 - After impedance events, `boundary` events, `1000` manual annotations, and
@@ -170,12 +172,12 @@ The date check compares the raw headers and cannot identify a stale `.set`.
 2. Confirm that the paired files follow the subject layout above.
 3. In MATLAB, change into the repository root and pass the subject code as a
    row character vector. Use a row character vector for an explicit trigger
-   label, or pass `'Auto'` to search the EDF.
+   label, or pass `'auto'` to search the EDF. Mode names are case-insensitive.
 
 ```matlab
 cd('/path/to/sleeplab_trigger_alignment')
-align_recordings('sas_001')                  % defaults to TcPPG
-align_recordings('sas_058', 'Auto')          % find the channel and scale its trace
+align_recordings('sas_001')                  % TcPPG, auto range, apply physiology
+align_recordings('sas_058', 'auto')          % find the channel and scale its trace
 
 % Or keep the figures open for interactive review:
 figure_cleanup = align_recordings('sas_001', 'TcPPG');
@@ -188,14 +190,17 @@ align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
 % Or specify multiple replacements in one two-column cell array:
 align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'; 'C4', 'RR5'})
 
-% Keep the default channels and continue even if a channel exceeds 5%.
-align_recordings('sas_028', 'TcPPG', {}, true)
+% Detect persistent HD failure and apply ECG or EOG correction.
+align_recordings('sas_028')
 
 % Review the physiological timing evidence without writing an EDF.
-align_recordings('sas_058', 'Auto', {}, false, 'report')
+align_recordings('sas_028', 'TcPPG', {}, 'auto', 'report')
 
-% Estimate, apply and verify the correction before writing the aligned EDF.
-align_recordings('sas_058', 'Auto', {}, false, 'apply')
+% Require evidence across every matched segment in full.
+align_recordings('sas_058', 'auto', {}, 'full', 'apply')
+
+% Check the first two hours of a single segment, keeping the full timeline.
+align_recordings('sas_028', 'TcPPG', {}, [0 7200], 'apply')
 ```
 
 The optional third argument, `channel_overrides`, has one replacement per row:
@@ -205,30 +210,36 @@ channels retain their defaults; omitting this argument or passing `{}` keeps
 the complete default mapping. Overrides change source selection while keeping
 the aligned channel names and EDF output labels unchanged.
 
-The optional fourth argument, `no_bound_check`, defaults to `false`. Step 8
-always calculates and reports the percentage of matched samples outside each
-channel's physical limits and plots the output traces. By default, alignment
-stops if any percentage exceeds 5%. Set `no_bound_check` to `true` to log the
-override and continue. All other checks remain active.
+The fourth argument, `usable_range`, replaces the logical `no_bound_check`
+argument. Update old calls to use one of the options below. The per-channel
+5% rejection threshold always applies within the selected range.
 
-**This option writes the full recording.** It does not select a usable time
-window or repair artifacts. The EDF limits stay fixed, so samples beyond those
-limits can clip on export. Review the recording before using individual intervals.
+| Value | Scope of physiological checks, clinical mastoid selection and voltage rejection |
+| --- | --- |
+| `'auto'` (default) | Keep every segment in full unless widespread HD failure persists through the end of the recording. Only the final segment can be shortened. |
+| `'full'` | Use every matched segment in full. |
+| `[start end]` | Supply one row per segment, in seconds from its first matched EDF trigger. Each interval must fit within its segment. The start is inclusive and the end is exclusive, except that the full segment endpoint includes the last trigger sample. |
+
+**The output retains the full EDF duration.** A shorter usable range
+limits the checks. The timing correction extends over the rest of the same
+trigger segment. Exclude extrapolated samples from analysis. They can clip
+on export, and their physiological timing remains unverified. Local artifacts
+can also occur inside a usable range.
 
 The optional fifth argument, `physiology_mode`, accepts three values.
 
 | Mode | Action |
 | --- | --- |
-| `'off'` (default) | Align from the fitted trigger clock alone. |
+| `'apply'` (default) | Estimate the residual delay and drift, apply the correction and verify the result before export. |
 | `'report'` | Estimate and validate residual delays in all matched segments. Finish after Step 4 without writing an EDF. |
-| `'apply'` | Recompute the estimates, apply the correction and verify the result before export. |
+| `'off'` | Align from the fitted trigger clock alone. The selected range still applies to Step 8. |
 
 All modes use the linear fit across all matched pulses. This changes the
 timing of trigger-only exports relative to the older endpoint method.
 All modes retain the date, trigger and segment checks. In either physiology
 mode, a failed fit in any segment raises an error after saving the Step 4
-diagnostics. `no_bound_check` cannot override a timing failure. A previously
-aligned EDF may still exist after a failed run. Check the current log.
+diagnostics. A previously aligned EDF may still exist after a failed run.
+Check the current log.
 
 The function prints a progress checklist, writes a timestamped log and
 saves diagnostic PNGs in the subject's `clinical` directory. Full runs also
@@ -240,7 +251,7 @@ cleared.
 
 ### 1. Load the EDF trigger channel
 
-By default the pipeline loads only the named channel. Use `'Auto'` when the
+By default the pipeline loads only the named channel. Use `'auto'` when the
 trigger box may have been connected to a different DC input. Auto loads the
 complete EDF once, logs the selected label, rate, and physical limits, and
 reuses the original recording at step 3.
@@ -496,6 +507,42 @@ of pulse times and residuals for each segment.
 
 ### 4.4. Measure physiological timing in each trigger segment
 
+#### Select the usable range before looking at lag estimates
+
+In `'auto'` mode, [detect_usable_range](helper_functions/detect_usable_range.m)
+screens the mapped HD sources before filtering. It operates independently
+of ECG and EOG availability, correlation strength and voltage exceedance.
+It never shortens a segment in response to a failed fit.
+
+The following conservative thresholds are provisional.
+
+1. Flag a source if its one-second standard deviation is below 1 µV or
+   above 100 µV. Count each distinct mapped electrode once, including
+   replacements supplied in `channel_overrides`.
+2. Require at least nine abnormal sources in **every second** of a terminal
+   run covering at least ten minutes within the final matched segment.
+   The failure must continue through the end of the HD recording, including
+   samples after the final trigger. The last second is also checked directly
+   to cover a fractional remainder. A recovered bathroom break leaves the
+   original range intact. If the mapped sources cannot be screened
+   unambiguously, keep full checks.
+3. Map the onset to EDF seconds with the fitted trigger clock. Subtract
+   60 seconds to guard against backward filter transients and round down to
+   a whole minute. Stop if the detected failure leaves no usable prefix.
+   Apply all existing timing reliability checks to the retained interval.
+
+Automatic shortening produces a prominent `AUTO USABLE RANGE SHORTENED`
+log entry and one extra `step4_3_segNN_AUTO_SHORTENED_<timestamp>.png`
+showing the source measurements, number of abnormal channels and cutoff.
+The timestamp identifies the run even if an earlier warning plot remains.
+Every run reaching range selection records the requested mode, segment
+duration, selected limits and automatic shortening decision in
+`<subject>_usable_range_<timestamp>.csv`. Step 7 adds the one-based,
+inclusive sample bounds on the 256 Hz EDF grid after edge losses. Check
+the matching log for successful completion before using this file.
+
+#### Measure delay within the selected interval
+
 The trigger matches define the continuous regions and the initial mapping.
 An EDF trigger input can differ in timing from the clinical channels. In
 `'report'` and `'apply'` modes, [measure_physiology_lags](helper_functions/measure_physiology_lags.m)
@@ -516,13 +563,14 @@ from the mapped HD mastoids. The EOG views share signals. They provide one
 modality, even when both pass. A missing or duplicate optional source makes
 that comparison unavailable. This does not relax the required output montage.
 
-The estimator checks 60-second windows with three seconds of filter padding
-on each side inside the segment. It rejects nonfinite or flat signals,
+The estimator keeps the original segment's window centers. It uses only
+60-second windows whose three seconds of filter padding on both sides
+fit within the usable range. It rejects nonfinite or flat signals,
 clinical saturation and excessive clinical EOG or mastoid voltage locally.
 Each input gets its own status before differencing and cross-correlation.
 Only the first comparison needs clinical M2. The other two comparisons
 can remain usable even if M2 fails. Step 8 still decides whether to replace
-the clinical mastoids using the final supported samples.
+the clinical mastoids using the final supported samples inside the usable range.
 Forward-backward filters run at the native rates before comparison on the
 256 Hz grid. Clinical rates come from the EDF header and must be integer
 multiples of 256 Hz. Each pair searches ±2 s independently. The absolute
@@ -546,7 +594,8 @@ against the trigger fit used for resampling.
 
 - Require at least 20 accepted windows for a fit, with two or more in at
   least eight of ten equal time bins, including the first and last. Gaps
-  between estimates cannot exceed 20% of the segment.
+  between estimates cannot exceed 20% of the usable interval. Bins and
+  endpoint checks are relative to this interval.
 - Reject unstable polarity, fits near the search boundary, or changes above
   10 ms in either endpoint or the estimated total drift under block deletion.
   Use a fixed offset if every estimate of total drift is within ±5 ms.
@@ -576,13 +625,16 @@ Review the following files in `clinical` for each segment.
 - `_triggers.csv` records observed EDF elapsed time (`time_sec`), HD
   elapsed time (`eeg_elapsed_sec`) and `residual_sec` for each matched pulse.
 - The accompanying `.mat` holds the segment bounds and clock coefficients,
-  `trigger_residuals`, `channel_quality`, HD mapping, sampling rates, mode
-  and fit results or rejection reason. The columns of
-  `timing.pair_models_sec` are the start delay and the total change in
-  seconds, ordered by `timing.pair_names`.
+  `trigger_residuals`, `channel_quality`, HD mapping, sampling rates,
+  `range_mode`, `usable_sec`, physiology mode and fit results or rejection
+  reason. The columns of `timing.pair_models_sec` are the delay at the
+  usable start and the change over the usable interval in seconds, ordered
+  by `timing.pair_names`. The resampler's `timing.offset_sec` always refers
+  to the first matched trigger, even for a nonzero usable start.
 - `<subject>_alignment_check_step4_4_segNN_physiology.png` shows accepted
   delays, coverage and detrended trigger residuals on a common EDF time
-  axis. A successful fit also shows the model and physiological residuals.
+  axis. A successful fit shows the model and physiological residuals
+  within the selected range. Trigger residuals cover the full segment.
   Positive trigger residuals mean EDF pulses arrived late relative to the
   trigger fit. Positive physiological residuals mean HD waveforms appeared
   late relative to the selected physiological fit. A shared timing change
@@ -643,8 +695,9 @@ list as an ad hoc field in `eeg_input` or `edf_input`.
 Each continuous HD-EEG segment is mean-centered, high-pass filtered, protected
 against aliasing, and evaluated directly on the exact 256 Hz EDF sample grid.
 The fitted trigger clock determines the initial sampling positions.
-Optional physiology refinement adjusts both the offset and the rate in
-the same interpolation pass.
+The default physiology refinement adjusts both the offset and the rate in
+the same interpolation pass throughout the matched segment, including any
+extrapolated portion. Each segment uses its own fit.
 
 <details>
 <summary><strong>Technical details: timing and exact output length</strong></summary>
@@ -723,7 +776,7 @@ checks the selected reference against the original clinical recording.
 
 - At least 80% of the previously accepted interior windows must still
   pass with the same polarity. At least ten must remain, with observations
-  in the first and last fifths of the segment.
+  in the first and last fifths of the usable interval.
 - The absolute 95th percentile delay must be at most 15 ms. Three consecutive
   measurements above that limit within three minutes also stop export.
 - The `_delivered.csv` file contains the remeasured delays. The segment
@@ -762,8 +815,10 @@ and its converted EDF bounds. It derives the total scalp sample count from the
 length of `edf_input.DC_trace` and the trigger-to-scalp sampling-rate ratio,
 then preallocates zeros so unmatched or unsafe regions are explicit in every
 aligned channel, including `VEOGL`. Its second output is a logical vector
-marking the supported portion of each placement range. That mask defines the
-samples used by both fault detection and bounds QA.
+marking the supported portion of each placement range.
+[`usable_edf_mask.m`](helper_functions/usable_edf_mask.m) intersects that
+mask with the selected interval of each segment. A range containing no
+supported samples stops the run.
 
 </details>
 
@@ -782,10 +837,10 @@ loaded.
 [`faulty_clinical_detection.m`](helper_functions/faulty_clinical_detection.m)
 is called internally by `substitute_eeg_data`; the entry point does not pass a
 separate fault flag. It examines direct `M1` and `M2` only within the logical
-matched-sample mask. For each mastoid it calculates the proportion satisfying
+usable sample mask. For each mastoid it calculates the proportion satisfying
 `abs(signal) >= 1000 uV`, then marks the clinical system faulty only when the
 unrounded mean of those two proportions is greater than 2%. Its plain-text log
-report includes matched and total sample counts, coverage, both channel
+report includes selected and total sample counts, coverage, both channel
 percentages, their mean, and a `NORMAL` or `FAULTY` status. Missing, duplicate,
 wrong-rate, wrong-unit, wrong-length, `NaN`, or `Inf` inputs fail explicitly.
 
@@ -828,16 +883,17 @@ share valid physical and int16 digital limits. It does not modify those limits.
 It prints a 12-row table after substitution in the order `Fp1`, `Fp2`,
 `F3`, `F4`, `C3`, `C4`, `O1`, `O2`, `M1`, `M2`, `E1`, `E2`. The table records
 each channel's pathway-specific output derivation, shared physical limits, and
-the percentage strictly outside those limits within matched samples only.
-Exact boundary values are allowed. The helper returns the unrounded percentages
-as its third output, `percent_outside_bounds`. The table displays three decimals.
+the percentage strictly outside those limits across all supported matched
+samples. A restricted run prints a second table for the usable samples of
+the same 12 output signals. Exact boundary values are allowed. The helper
+returns unrounded usable and full percentages as its third and fourth
+outputs, respectively. The tables display three decimals.
 
 The step 8 figure plots every output sample in all 12 rows, with dotted
 native physical bounds and y-limits extending 500 uV beyond them. After
 printing the table and creating the requested figure, the helper applies the
-5% threshold to the unrounded percentages. By default, exceeding the threshold
-stops EDF writing and leaves the figure open for inspection. With
-`no_bound_check=true`, the pipeline saves the figure and proceeds to step 9.
+5% threshold to the unrounded percentages in the usable range. Exceeding
+the threshold stops EDF writing and leaves the figure open for inspection.
 
 </details>
 
@@ -882,6 +938,7 @@ With plotting enabled throughout the current entry point, it opens:
 - the native clinical EDF trigger, C3, M1, and E2 channels;
 - the original/aligned/EDF trigger timeline;
 - a clock-drift plot with one trace per segment;
+- an extra warning plot only when automatic range selection shortens checks;
 - in physiology modes, a timing and residual plot for each segment;
 - per-segment time-trace and Welch-spectrum resampling checks;
 - all 12 final output EDF rows with native writer bounds;
@@ -900,6 +957,7 @@ still closes the tracked set without affecting unrelated figures. The current
 filename tails after the common `<subject_code>_alignment_check_` prefix
 are `step3_clinical_trigger_c3_m1_e2`, `step4_1_trigger_intervals`,
 `step4_2_trigger_alignment`, `step4_3_clock_drift`, optionally
+`step4_3_segNN_AUTO_SHORTENED_<timestamp>`, optionally
 `step4_4_segNN_physiology`, `step6_segNN_1_trace`,
 `step6_segNN_2_spectrum`, `step8_scalp_substitution`, `step9_1_spectrogram`, and
 `step9_2_eog`, each followed by `.png`.
@@ -970,8 +1028,8 @@ new files.
 - HD-EEG and EDF replacement channels are assumed to use compatible physical
   units. No unit conversion is performed. The 12 direct montage channels retain
   their native shared physical and digital limits. The helper reports
-  the percentage outside those limits for each channel using matched samples
-  only. By default, alignment stops before writing if any percentage exceeds 5%.
+  the percentage outside those limits for each channel. Alignment stops
+  before writing if any usable-range percentage exceeds 5%.
 - Other signal-header fields, including transducer and prefilter descriptions,
   also remain those of the original clinical channels and may not describe the
   substituted HD-EEG source.
@@ -1004,7 +1062,8 @@ construction, all-trigger fitting and linear-drift validation, per-channel
 screening, signed EOG and ECG delays, composition of both clock adjustments,
 physiology fallback and rejection, exact EDF-grid resampling, filter
 response, zero padding and matched-sample masks, faulty-clinical detection,
-both channel-substitution pathways, the optional 5% rejection threshold, QA plots,
+both channel-substitution pathways, terminal failure and recovery, usable
+sample masks, the 5% rejection threshold, QA plots,
 and PNG export naming.
 
 One matcher regression uses the tracked, trigger-event-only fixture
