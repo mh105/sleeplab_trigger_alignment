@@ -1,0 +1,103 @@
+function tests = test_fit_physiology_alignment
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(~)
+addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
+end
+
+function testSeparateFitsWithMissingAndSpuriousPeaks(testCase)
+eog = observations("EOG_M2",0.571,0.038);
+ecg = observations("ECG",0.575,0.036);
+ecg.status(1:3:end) = "weak";
+eog.delay_sec([11 71]) = -0.5;
+fit = fit_physiology_alignment([eog;ecg],6000,1);
+verifyEqual(testCase,fit.reference,"EOG_M2")
+verifyEqual(testCase,fit.support,["EOG_M2","ECG"])
+verifyEqual(testCase,fit.offset_sec,0.571,'AbsTol',1e-10)
+verifyEqual(testCase,fit.drift_sec_per_sec,0.038/6000,'AbsTol',1e-12)
+end
+
+function testFallbackAndTightlyBoundedZeroDrift(testCase)
+ecg = observations("ECG",-0.29,0);
+ecg.delay_sec = ecg.delay_sec + 0.001*(-1).^(1:100)';
+fit = fit_physiology_alignment(ecg,6000,2);
+verifyEqual(testCase,fit.reference,"ECG")
+verifyEqual(testCase,fit.offset_sec,-0.29,'AbsTol',1e-10)
+verifyEqual(testCase,fit.drift_sec_per_sec,0)
+eye = observations("EOG_bipolar",-0.28,-0.02);
+fit = fit_physiology_alignment(eye,6000,2);
+verifyEqual(testCase,fit.reference,"EOG_bipolar")
+verifyEqual(testCase,fit.drift_sec_per_sec,-0.02/6000,'AbsTol',1e-12)
+fit = fit_physiology_alignment([eye;observations("ECG",-0.28,-0.02)],6000,2);
+verifyEqual(testCase,fit.reference,"ECG")
+end
+
+function testNeverExtrapolatesEarlyOrCombinesDisjointObservations(testCase)
+eye = observations("EOG_bipolar",0.20,0.01);
+ecg = observations("ECG",0.22,0.01);
+for w = {eye([],:),eye(1:12,:),eye(1:80,:), ...
+        [eye(1:50,:);ecg(51:end,:)],eye([1:40,61:100],:)}
+    verifyError(testCase,@()fit_physiology_alignment(w{1},6000,1), ...
+        'fit_physiology_alignment:InsufficientCoverage')
+end
+end
+
+function testOpposingOffsetsAndDrifts(testCase)
+eye = observations("EOG_M2",0.36,0.021);
+for other = {observations("ECG",0.39,0.021), observations("ECG",0.37,0.007)}
+    verifyError(testCase,@()fit_physiology_alignment([eye;other{1}],6000,2), ...
+        'fit_physiology_alignment:ConflictingEstimates')
+end
+end
+
+function testUnstableDriftAndWeakPrediction(testCase)
+eye = observations("EOG_M2",0.50,0.03);
+eye.delay_sec(51:end) = eye.delay_sec(51:end)+0.2;
+verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
+    'fit_physiology_alignment:UnstableTiming')
+ecg = observations("ECG",0.25,0);
+ecg.delay_sec = ecg.delay_sec + 0.025*(-1).^(1:100)';
+verifyError(testCase,@()fit_physiology_alignment(ecg,6000,1), ...
+    'fit_physiology_alignment:PoorPrediction')
+end
+
+function testShortContradictionAndPolarityChange(testCase)
+eye = observations("EOG_M2",0.56,0.04);
+ecg = observations("ECG",0.30,0);
+verifyError(testCase,@()fit_physiology_alignment([eye;ecg(1:3,:)],6000,1), ...
+    'fit_physiology_alignment:InconsistentTiming')
+eye.peak_r(40:70) = -eye.peak_r(40:70);
+verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
+    'fit_physiology_alignment:UnstablePolarity')
+end
+
+function testIsolatedOutlierInSparseAuxiliaryDoesNotBlockECG(testCase)
+eye = observations("EOG_M2",0.56,0.04);
+eye.delay_sec(1) = -1.42;
+ecg = observations("ECG",0.56,0.04);
+fit = fit_physiology_alignment([eye(1:6,:);ecg],6000,2);
+verifyEqual(testCase,fit.reference,"ECG")
+end
+
+function testNearSearchLimit(testCase)
+eye = observations("EOG_M2",-1.94,-0.03);
+verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
+    'fit_physiology_alignment:SearchLimit')
+end
+
+function testStepCannotMasqueradeAsSmallLinearDrift(testCase)
+w = observations("ECG",0.56,0);
+w.delay_sec(51:end) = w.delay_sec(51:end) + 0.025;
+verifyError(testCase,@()fit_physiology_alignment(w,6000,1), ...
+    'fit_physiology_alignment:TimingJump')
+end
+
+function w = observations(name,offset,change)
+time_sec = (30:60:5999)';
+pair = repmat(name,100,1);
+delay_sec = offset+change*time_sec/6000;
+peak_r = 0.6*ones(100,1);
+status = repmat("accepted",100,1);
+w = table(time_sec,pair,delay_sec,peak_r,status);
+end

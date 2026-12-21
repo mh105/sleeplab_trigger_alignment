@@ -1,0 +1,142 @@
+function tests = test_measure_physiology_lags
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(~)
+project_path = fileparts(fileparts(mfilename('fullpath')));
+if isfolder(fullfile(project_path, 'helper_functions'))
+    addpath(fullfile(project_path, 'helper_functions'))
+end
+end
+
+function testTooShortToMeasureRejectsSegment(testCase)
+args = make_fixture(64, 45, 0, 0);
+w = measure_physiology_lags(args{:});
+verifyEmpty(testCase, w)
+verifyError(testCase,@()fit_physiology_alignment(w,45,3), ...
+    'fit_physiology_alignment:InsufficientCoverage')
+end
+
+function testSignedSubsampleDelayAndPolarity(testCase)
+for config = [64, 0.5667; 128, -0.2833].'
+    args = make_fixture(config(1), 126, config(2), 0);
+    w = measure_physiology_lags(args{:});
+    verifyEqual(testCase, w.time_sec, repelem([33; 93], 3))
+    verifyEqual(testCase, w.pair, repmat(["EOG_M2"; "EOG_bipolar"; "ECG"], 2, 1))
+    verifyEqual(testCase, w.status, repmat("accepted", 6, 1))
+    verifyEqual(testCase, sign(w.peak_r), repmat([-1; -1; 1], 2, 1))
+    verifyEqual(testCase, w.delay_sec, repmat(config(2), 6, 1), 'AbsTol', 0.001)
+end
+end
+
+function testDriftOverThirtyMinutes(testCase)
+% Relative drift beyond the trigger-derived sample rate.
+args = make_fixture(128, 1806, -0.22, 18e-6);
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, height(w), 90)
+verifyTrue(testCase, all(w.status == "accepted"))
+verifyEqual(testCase, w.delay_sec, -0.22 + 18e-6*w.time_sec, 'AbsTol', 0.001)
+fit = fit_physiology_alignment(w,1806,1);
+verifyEqual(testCase,fit.offset_sec,-0.22,'AbsTol',0.001)
+verifyEqual(testCase,fit.drift_sec_per_sec,18e-6,'AbsTol',1e-6)
+end
+
+function testOverridesAndFaultyMastoid(testCase)
+args = make_fixture(64, 66, 0.14, 0);
+args{2}.EEG.chanlocs(1).labels = 'ALT';
+args{2}.EEG.chanlocs(2).labels = 'RD5';
+args{2}.EEG.chanlocs(3).labels = 'R2';
+args{7} = {'VEOGL','ALT'; 'M2','RD5'; 'Fp2','R2'};
+w = measure_physiology_lags(args{:});
+verifyTrue(testCase, all(w.status == "accepted"))
+% A faulty M2 is below its rail, but exceeds the local voltage threshold.
+args{6}{2} = args{6}{2} + 1100;
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, ["bad signal"; "accepted"; "accepted"])
+verifyEqual(testCase, w.delay_sec(2:3), [0.14; 0.14], 'AbsTol', 0.001)
+end
+
+function testFlatInputAndFlatDifference(testCase)
+args = make_fixture(128, 66, 0.1, 0);
+args{2}.EEG.data(2,:) = 42;
+args{6}{3} = args{6}{1};
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, ["bad signal"; "flat difference"; "accepted"])
+end
+
+function testClippingIsLocalAndCheckedBeforeDecimation(testCase)
+args = make_fixture(64, 126, -0.1, 0);
+args{6}{1}(25*256+1) = args{5}(1).physical_min;
+% A near-rail sample on the skipped phase of 512 Hz ECG.
+args{6}{4}(25*512+2) = args{5}(4).physical_max - 11720/65535;
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, [repmat("bad signal",3,1); repmat("accepted",3,1)])
+end
+
+function testAmbiguousPeriodicECG(testCase)
+args = make_fixture(128, 66, 0, 0);
+s = args{1};
+rate = (s.eeg_end_sample - s.eeg_start_sample)/66;
+hd = args{2}.EEG.data;
+args{2}.EEG.data(4,:) = hd(5,:) + sin(2*pi*10*(0:size(hd,2)-1)/rate);
+args{6}{4} = sin(2*pi*10*(0:numel(args{6}{4})-1)/512);
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "ambiguous"])
+verifyGreaterThan(testCase, w.competitor(3), 0.9)
+end
+
+function testOppositeLobesInTheSameHeartbeat(testCase)
+args = make_fixture(128, 66, 0, 0);
+hd = args{2}.EEG.data;
+cardiac = hd(4,:)-hd(5,:);
+args{2}.EEG.data(4,:) = hd(4,:) - circshift(cardiac,20);
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(3),"nearby ambiguity")
+verifyGreaterThan(testCase,w.nearby_peak(3),0.90*abs(w.peak_r(3)))
+end
+
+function testMissingOrAmbiguousOptionalChannels(testCase)
+args = make_fixture(64, 66, 0.25, 0);
+args{2}.EEG.chanlocs(4).labels = 'unused';
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
+args{2}.EEG.chanlocs(4).labels = 'Lm';
+args{5}(end+1) = args{5}(end);
+args{6}{end+1} = args{6}{end};
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
+end
+
+function args = make_fixture(trigger_rate, duration, delay, drift)
+% Independent broadband sources on a shared physical time axis. The HD
+% clock differs from 500 Hz and both recordings have nonzero start indices.
+hd_span = 500*duration + round(duration/20);
+hd_prefix = 921;
+edf_prefix = 4*trigger_rate + 17;
+segment = table(hd_prefix+1, hd_prefix+1+hd_span, ...
+    edf_prefix+1, edf_prefix+1+duration*trigger_rate, 'VariableNames', ...
+    {'eeg_start_sample','eeg_end_sample','edf_start_sample','edf_end_sample'});
+hd_t = ((0:hd_prefix+hd_span)-hd_prefix) * duration/hd_span;
+hd_t = (hd_t-delay)/(1+drift);
+edf_t = (0:(duration+8)*512-1)/512 - edf_prefix/trigger_rate;
+stream = RandStream('mt19937ar','Seed',123);
+source = 12*randn(stream, (duration+20)*100, 4);
+source_t = (0:size(source,1)-1)/100 - 10;
+edf = interp1(source_t, source(:,1:3), edf_t(1:2:end), 'linear');
+ecg = interp1(source_t, source(:,4), edf_t, 'linear');
+signals = {edf(:,1), edf(:,2), edf(:,3), ecg};
+hd = interp1(source_t, source, hd_t, 'linear').';
+% Reverse EOG polarity and leave large, valid offsets on the HD leads.
+EEG.data = [8000-hd(1,:); 3000-hd(2,:); -hd(3,:); hd(4,:)+hd(2,:); hd(2,:)];
+EEG.chanlocs = struct('labels', {'VEOGL','RD6','R1','Lm','Rm'});
+[eeg_input, edf_input] = initialize_alignment_inputs(EEG, 500, ...
+    zeros(1,(duration+8)*trigger_rate), trigger_rate, 256);
+header.data_record_duration = 2;
+headers = struct('signal_labels', {'E1','M2','E2','ECG II'}, ...
+    'physical_min', -1465, 'physical_max', 1465, 'digital_min', -32768, ...
+    'digital_max', 32767, 'samples_in_record', 512, 'physical_dimension', 'uV');
+headers(4).samples_in_record = 1024;
+headers(4).physical_min = -5860;
+headers(4).physical_max = 5860;
+args = {segment, eeg_input, edf_input, header, headers, signals, {}};
+end
