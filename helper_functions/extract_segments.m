@@ -1,4 +1,4 @@
-function [matched_segments, figure_handle] = extract_segments( ...
+function [matched_segments, figure_handle, trigger_residuals] = extract_segments( ...
     trigger_match_result, eeg_input, edf_input, plot_drift)
 %EXTRACT_SEGMENTS Extract maximal runs of paired trigger intervals.
 %   MATCHED_SEGMENTS = EXTRACT_SEGMENTS(RESULT, EEG_INPUT, EDF_INPUT)
@@ -13,6 +13,10 @@ function [matched_segments, figure_handle] = extract_segments( ...
 %   Each segment's cumulative EDF-minus-EEG difference is fit against EEG
 %   elapsed time. The function errors when a fit residual exceeds the
 %   interval tolerance returned by MATCH_TRIGGERS.
+%   For HD elapsed time x, the fitted EDF trigger time is
+%   trigger_intercept_sec + (1 + trigger_drift_sec_per_sec) * x.
+%   TRIGGER_RESIDUALS contains one table per segment, at observed EDF
+%   elapsed times. A positive residual means the EDF pulse arrived late.
 %   EXTRACT_SEGMENTS(..., PLOT_DRIFT) plots the cumulative EDF-minus-
 %   EEG trigger-timing difference against elapsed time for every continuous
 %   segment. The optional second output is that figure handle when plotting
@@ -142,6 +146,10 @@ edf_duration_sec = edf_sample_span ./ edf_input.trigger_Fs;
 edf_minus_eeg_sec = edf_duration_sec - eeg_duration_sec;
 
 n_segments = numel(segment_index);
+trigger_count = zeros(n_segments, 1);
+trigger_intercept_sec = zeros(n_segments, 1);
+trigger_drift_sec_per_sec = zeros(n_segments, 1);
+trigger_residuals = cell(n_segments, 1);
 clock_drift_r_squared = zeros(n_segments, 1);
 clock_drift_max_abs_residual_sec = zeros(n_segments, 1);
 eeg_elapsed_by_segment = cell(n_segments, 1);
@@ -152,8 +160,9 @@ for segment_i = 1:n_segments
         segment_drift_series( ...
             interval_pairs, start_row(segment_i), end_row(segment_i), ...
             eeg_input, edf_input);
-    [r_squared, max_abs_residual_sec] = ...
+    [linear_fit, residual_sec, r_squared] = ...
         fit_clock_drift(eeg_elapsed_sec, cumulative_difference_sec);
+    max_abs_residual_sec = max(abs(residual_sec));
 
     comparison_scale = max([abs(cumulative_difference_sec); 1]);
     roundoff_tolerance_sec = 10 * eps(comparison_scale);
@@ -169,6 +178,11 @@ for segment_i = 1:n_segments
             trigger_match_result.interval_tolerance_sec)
     end
 
+    trigger_count(segment_i) = numel(eeg_elapsed_sec);
+    trigger_drift_sec_per_sec(segment_i) = linear_fit(1);
+    trigger_intercept_sec(segment_i) = linear_fit(2);
+    time_sec = eeg_elapsed_sec + cumulative_difference_sec;
+    trigger_residuals{segment_i} = table(time_sec, eeg_elapsed_sec, residual_sec);
     clock_drift_r_squared(segment_i) = r_squared;
     clock_drift_max_abs_residual_sec(segment_i) = ...
         max_abs_residual_sec;
@@ -183,7 +197,8 @@ matched_segments = table( ...
     clock_drift_r_squared, clock_drift_max_abs_residual_sec, ...
     start_eeg_chunk, start_edf_chunk, start_interval, ...
     end_eeg_chunk, end_edf_chunk, end_interval, ...
-    eeg_start_sample, eeg_end_sample, edf_start_sample, edf_end_sample);
+    eeg_start_sample, eeg_end_sample, edf_start_sample, edf_end_sample, ...
+    trigger_count, trigger_intercept_sec, trigger_drift_sec_per_sec);
 
 display_report = matched_segments;
 display_report.eeg_duration_sec = categorical(compose( ...
@@ -263,13 +278,12 @@ cumulative_difference_sec = edf_elapsed_sec - eeg_elapsed_sec;
 end
 
 %%
-function [r_squared, max_abs_residual_sec] = ...
+function [linear_fit, residual_sec, r_squared] = ...
     fit_clock_drift(eeg_elapsed_sec, cumulative_difference_sec)
 
 linear_fit = polyfit(eeg_elapsed_sec, cumulative_difference_sec, 1);
 fitted_difference_sec = polyval(linear_fit, eeg_elapsed_sec);
 residual_sec = cumulative_difference_sec - fitted_difference_sec;
-max_abs_residual_sec = max(abs(residual_sec));
 
 sum_squared_residual = sum(residual_sec .^ 2);
 centered_difference_sec = ...

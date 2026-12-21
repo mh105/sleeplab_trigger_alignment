@@ -617,14 +617,45 @@ verifyEqual(testCase, report.clock_drift_max_abs_residual_sec, 0, ...
     'AbsTol', 1e-10)
 end
 
+function testAllMatchedPulsesDetermineInterceptAndSlope(testCase)
+[eeg, edf] = build_pair(complete_keep, complete_keep);
+[result, eeg, edf] = match_triggers(eeg, edf);
+% The endpoints agree exactly, but the earlier interior EDF pulses
+% are one tick late. Fitting only the endpoints would miss both terms.
+edf.event_table.latency(2:100) = edf.event_table.latency(2:100) + 1;
+[report, ~, residuals] = extract_segments(result, eeg, edf);
+x = (eeg.event_table.latency - eeg.event_table.latency(1)) / eeg.Fs;
+y = (edf.event_table.latency - edf.event_table.latency(1)) / edf.trigger_Fs;
+design = [ones(size(x)), x];
+expected = design \ (y-x);
+verifyEqual(testCase, report.trigger_count, numel(x))
+verifyEqual(testCase, report.edf_minus_eeg_sec, 0)
+verifyGreaterThan(testCase, report.trigger_intercept_sec, 0)
+verifyLessThan(testCase, report.trigger_drift_sec_per_sec, 0)
+verifyEqual(testCase, [report.trigger_intercept_sec; report.trigger_drift_sec_per_sec], ...
+    expected, 'AbsTol', 1e-12)
+verifyEqual(testCase, residuals{1}.time_sec, y)
+verifyEqual(testCase, residuals{1}.eeg_elapsed_sec, x)
+verifyEqual(testCase, residuals{1}.residual_sec, y-x-design*expected, 'AbsTol', 1e-12)
+end
+
 function testLinearClockDriftIsReportedForEverySegment(testCase)
 [eeg, edf] = build_pair(short_loss_keep, complete_keep);
 [result, eeg, edf] = match_triggers(eeg, edf);
 edf = add_clock_drift(edf, 50);
 
-report = extract_segments(result, eeg, edf);
+[report, ~, residuals] = extract_segments(result, eeg, edf);
 
 verifyEqual(testCase, height(report), 2)
+verifyEqual(testCase, report.trigger_count, [61; 187])
+for i = 1:2
+    r = residuals{i};
+    verifyEqual(testCase, r.time_sec([1 end]), [0; report.edf_duration_sec(i)])
+    verifyEqual(testCase, r.eeg_elapsed_sec([1 end]), [0; report.eeg_duration_sec(i)])
+    verifyEqual(testCase, max(abs(r.residual_sec)), report.clock_drift_max_abs_residual_sec(i))
+    verifyEqual(testCase, r.time_sec, r.residual_sec + report.trigger_intercept_sec(i) + ...
+        (1+report.trigger_drift_sec_per_sec(i))*r.eeg_elapsed_sec, 'AbsTol', 1e-10)
+end
 verifyGreaterThan(testCase, report.clock_drift_r_squared, 0.98)
 verifyLessThanOrEqual(testCase, ...
     report.clock_drift_max_abs_residual_sec, ...
