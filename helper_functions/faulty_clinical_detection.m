@@ -4,6 +4,7 @@ function clinical_system_faulty = faulty_clinical_detection( ...
 %   CLINICAL_SYSTEM_FAULTY is true when the mean of the M1 and M2
 %   proportions with absolute voltage at least 1000 uV is greater than 2%.
 %   Only samples selected by MATCHED_SAMPLE_MASK contribute to detection.
+%   The caller restricts this mask to the usable range when applicable.
 
 assert(isstruct(signalHeader_all) && iscell(signalCell_all), ...
     'faulty_clinical_detection:InvalidInputTypes', ...
@@ -94,9 +95,9 @@ else
 end
 
 fprintf('\nClinical mastoid fault detection\n')
-fprintf('Matched samples: %d\n', matched_sample_count)
+fprintf('Samples used for mastoid checks: %d\n', matched_sample_count)
 fprintf('Total samples: %d\n', total_sample_count)
-fprintf('Matched coverage: %.6f%%\n', ...
+fprintf('Mastoid check coverage: %.6f%%\n', ...
     100 * matched_sample_count / total_sample_count)
 fprintf('M1 abs(signal) >= 1000 uV: %.6f%%\n', ...
     100 * proportion_above_threshold(1))

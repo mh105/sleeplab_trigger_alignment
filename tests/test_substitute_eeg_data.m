@@ -234,34 +234,38 @@ inputs = {aligned_eeg_data, aligned_eeg_channel_names, ...
     matched_sample_mask, false};
 verifyError(testCase, @() substitute_eeg_data(inputs{:}), ...
     'substitute_eeg_data:OutputOutsidePhysicalBounds')
-verifyError(testCase, @() substitute_eeg_data(inputs{:}, false), ...
+verifyError(testCase, @() substitute_eeg_data(inputs{:}, matched_sample_mask), ...
     'substitute_eeg_data:OutputOutsidePhysicalBounds')
 
 verifyEqual(testCase, findall(groot, 'Type', 'figure'), figures_before)
 end
 
-function testNoBoundCheckReportsAndPlotsOverLimitFaultyPath(testCase)
+function testExcludedTailReportedAndPlottedOnFaultyPath(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
     signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture(100);
 signalCell_all = make_clinical_mastoids_faulty( ...
     signalHeader_all, signalCell_all, matched_sample_mask);
 c3_index = strcmp(aligned_eeg_channel_names, 'C3');
-aligned_eeg_data(c3_index, 1:6) = 1466;
+aligned_eeg_data(c3_index, 95:100) = 1466;
+usable_sample_mask = (1:100).' <= 50;
 
 original_visibility = get(groot, 'defaultFigureVisible');
 visibility_cleanup = onCleanup(@() set( ...
     groot, 'defaultFigureVisible', original_visibility));
 set(groot, 'defaultFigureVisible', 'off')
-[report_output, signalCell_final, figure_handle, percent_outside_bounds] = ...
-    capture_substitute_eeg_data( ...
+[report_output, signalCell_final, figure_handle, percent_outside_bounds, ...
+    matched_percent_outside_bounds] = capture_substitute_eeg_data( ...
     aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
-    signalHeader_all, signalCell_all, matched_sample_mask, true, true);
+    signalHeader_all, signalCell_all, matched_sample_mask, true, usable_sample_mask);
 figure_cleanup = onCleanup(@() delete(figure_handle));
 
 expected_percent = zeros(12, 1);
 expected_percent(5) = 6;
-verifyEqual(testCase, percent_outside_bounds, expected_percent)
-verifyTrue(testCase, contains(report_output, 'no_bound_check=true'))
+verifyEqual(testCase, matched_percent_outside_bounds, expected_percent)
+verifyEqual(testCase, percent_outside_bounds, zeros(12, 1))
+verifyTrue(testCase, contains(report_output, 'matched samples only: 100/100'))
+verifyTrue(testCase, contains(report_output, 'usable samples only: 50/100'))
+verifyTrue(testCase, contains(report_output, 'PercentOutsideBoundsWithinUsableSamples (%)'))
 expected_sources = [canonical_psg_eeg_channel_names, {'M1', 'M2', 'VEOGL', 'Fp2'}];
 verify_report_rows(testCase, report_output, "Aligned " + string(expected_sources))
 verifyTrue(testCase, contains(report_output, 'Status: FAULTY'))
@@ -273,60 +277,84 @@ c3_trace = findall(figure_handle, 'Type', 'line', 'DisplayName', 'C3');
 verifyEqual(testCase, c3_trace.YData, aligned_eeg_data(c3_index, :))
 end
 
-function testNoBoundCheckPreservesNormalSubstitutionWithoutPlot(testCase)
+function testExcludedMastoidFaultsDoNotChangeSubstitutionOrFullReport(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
     signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture(100);
 matched_sample_mask(end) = false;
-aligned_eeg_data(strcmp(aligned_eeg_channel_names, 'C3'), [1 end]) = 2000;
+usable_sample_mask = (1:100) <= 50;
+signal_labels = {signalHeader_all.signal_labels};
+% Clinical M2 alone would force the faulty branch over the full interval.
+% Compensation adds this M2 to C3 even outside the usable range.
+m2_index = strcmp(signal_labels, 'M2');
+signalCell_all{m2_index}(90:100) = 1465;
+aligned_eeg_data(strcmp(aligned_eeg_channel_names, 'C3'), 1) = 2000;
 inputs = {aligned_eeg_data, aligned_eeg_channel_names, ...
     edf_eeg_channel_names, signalHeader_all, signalCell_all, ...
     matched_sample_mask, false};
-[~, expected, ~, expected_percent] = capture_substitute_eeg_data(inputs{:});
-[report_output, signalCell_final, figure_handle, percent_outside_bounds] = ...
-    capture_substitute_eeg_data(inputs{:}, true);
+[report_output, signalCell_final, figure_handle, percent_outside_bounds, ...
+    matched_percent_outside_bounds] = capture_substitute_eeg_data( ...
+    inputs{:}, usable_sample_mask);
 
 verifyTrue(testCase, contains(report_output, 'Status: NORMAL'))
 verifyTrue(testCase, contains(report_output, ...
     'matched samples only: 99/100, 99.000% coverage'))
-verifyEqual(testCase, signalCell_final, expected)
+verifyEqual(testCase, signalCell_final{m2_index}, signalCell_all{m2_index})
+c3_signal = signalCell_final{strcmp(signal_labels,'C3')};
+verifyTrue(testCase, all(c3_signal(90:100) > 1465))
 verifyEmpty(testCase, figure_handle)
-verifyEqual(testCase, percent_outside_bounds, expected_percent)
-verifyEqual(testCase, percent_outside_bounds(5), 100 / 99, 'AbsTol', 1e-12)
+verifyEqual(testCase, percent_outside_bounds(5), 2)
+verifyEqual(testCase, matched_percent_outside_bounds(5), 100 * 11 / 99, ...
+    'AbsTol', 1e-12)
 end
 
-function testNoBoundCheckStillValidatesHeadersAndFiniteSamples(testCase)
+function testUsableLimitStillRejectsWhenFullRangeWouldPass(testCase)
+[data, edf_names, aligned_names, headers, cells, matched] = make_fixture(100);
+data(strcmp(aligned_names,'C3'), 1:3) = 2000;
+inputs = {data, aligned_names, edf_names, headers, cells, matched, false};
+[report, ~, ~, percent, matched_percent] = capture_substitute_eeg_data(inputs{:});
+verifyEqual(testCase, percent(5), 3)
+verifyEqual(testCase, matched_percent, percent)
+verifyEqual(testCase, count(report, 'Final output EDF channel bounds report'), 1)
+verifyError(testCase, @() substitute_eeg_data(inputs{:}, (1:100) <= 50), ...
+    'substitute_eeg_data:OutputOutsidePhysicalBounds')
+end
+
+function testRestrictedRangeStillValidatesHeadersAndFiniteSamples(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
     signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture;
+usable_sample_mask = matched_sample_mask;
+usable_sample_mask(end) = false;
 bad_headers = signalHeader_all;
 bad_headers(strcmp({bad_headers.signal_labels}, 'C3')).physical_max = 1400;
 verifyError(testCase, @() substitute_eeg_data( ...
     aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
-    bad_headers, signalCell_all, matched_sample_mask, false, true), ...
+    bad_headers, signalCell_all, matched_sample_mask, false, usable_sample_mask), ...
     'substitute_eeg_data:InconsistentPhysicalLimits')
 
 bad_cells = signalCell_all;
 bad_cells{strcmp({signalHeader_all.signal_labels}, 'M1')}(1) = NaN;
 verifyError(testCase, @() substitute_eeg_data( ...
     aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
-    signalHeader_all, bad_cells, matched_sample_mask, false, true), ...
+    signalHeader_all, bad_cells, matched_sample_mask, false, usable_sample_mask), ...
     'faulty_clinical_detection:NonfiniteMatchedSamples')
 
-matched_sample_mask(end) = false;
 aligned_eeg_data(strcmp(aligned_eeg_channel_names, 'C3'), end) = Inf;
 verifyError(testCase, @() substitute_eeg_data( ...
     aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
-    signalHeader_all, signalCell_all, matched_sample_mask, false, true), ...
+    signalHeader_all, signalCell_all, matched_sample_mask, false, usable_sample_mask), ...
     'substitute_eeg_data:NonfiniteSignalData')
 end
 
-function testNoBoundCheckRequiresLogicalScalar(testCase)
+function testUsableMaskMustSelectNonemptySubsetOfMatchedSamples(testCase)
 [aligned_eeg_data, edf_eeg_channel_names, aligned_eeg_channel_names, ...
     signalHeader_all, signalCell_all, matched_sample_mask] = make_fixture;
-for invalid_flag = {1, [true false]}
+matched_sample_mask(3) = false;
+for invalid = {true, false, [], double(matched_sample_mask), ...
+        [true false], true(2, 3), false(1, 6), true(1, 6)}
     verifyError(testCase, @() substitute_eeg_data( ...
         aligned_eeg_data, aligned_eeg_channel_names, edf_eeg_channel_names, ...
         signalHeader_all, signalCell_all, matched_sample_mask, ...
-        false, invalid_flag{1}), 'substitute_eeg_data:InvalidBoundFlag')
+        false, invalid{1}), 'substitute_eeg_data:InvalidUsableMask')
 end
 end
 
@@ -569,11 +597,12 @@ end
 end
 
 function [report_output, signalCell_final, figure_handle, ...
-    percent_outside_bounds] = capture_substitute_eeg_data(varargin)
+    percent_outside_bounds, matched_percent_outside_bounds] = ...
+    capture_substitute_eeg_data(varargin)
 
 substitution_call = @() substitute_eeg_data(varargin{:}); %#ok<NASGU>
-[report_output, signalCell_final, figure_handle, ...
-    percent_outside_bounds] = evalc('substitution_call()');
+[report_output, signalCell_final, figure_handle, percent_outside_bounds, ...
+    matched_percent_outside_bounds] = evalc('substitution_call()');
 
 end
 
