@@ -12,15 +12,34 @@ if numel(plot_descriptions) ~= numel(figure_handles)
         'Provide exactly one plot description for each figure handle.')
 end
 
+% Size the entire group before exporting. Rendering an earlier figure
+% can process pending layout events for later figures in the same group.
+drawnow
 for figure_i = 1:numel(figure_handles)
     figure_handle = figure_handles(figure_i);
     figure_position = getpixelposition(figure_handle);
     figure_position(3:4) = figure_dimensions_pixels;
     setpixelposition(figure_handle, figure_position)
-    drawnow
-    save_alignment_check_plot( ...
-        figure_handle, clinical_directory, subject_code, ...
-        step_number, plot_descriptions{figure_i});
+end
+drawnow
+for figure_i = 1:numel(figure_handles)
+    figure_handle = figure_handles(figure_i);
+    % If a pending resize overtakes the export, regenerate that PNG once.
+    for attempt = 1:2
+        figure_position = getpixelposition(figure_handle);
+        if ~isequal(figure_position(3:4), figure_dimensions_pixels)
+            figure_position(3:4) = figure_dimensions_pixels;
+            setpixelposition(figure_handle, figure_position)
+            drawnow
+        end
+        save_alignment_check_plot( ...
+            figure_handle, clinical_directory, subject_code, ...
+            step_number, plot_descriptions{figure_i});
+        actual = getpixelposition(figure_handle);
+        if isequal(actual(3:4), figure_dimensions_pixels)
+            break
+        end
+    end
 end
 
 end
