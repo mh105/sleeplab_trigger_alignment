@@ -85,6 +85,62 @@ verifyEqual(testCase, ranges, [1 floor((240 - 0.1863) * 256 / ...
     (1 - 0.000123)) + 1])
 end
 
+function testAllTriggerFitControlsBothEdgesAndFinalMask(testCase)
+[s, edf, data] = fixture(1,60,64);
+s.eeg_duration_sec = 60;
+s.trigger_intercept_sec = 0.010;
+s.trigger_drift_sec_per_sec = -0.0004;
+% HD support on the fitted EDF clock is [0.010, 59.986] seconds.
+data{1} = cos(2*pi*10*(0:30000)/500);
+[trigger_only,~,range] = resample_eeg_segments(data,s,edf,{'Fp1'});
+verifyEqual(testCase,range,[4 15357])
+verifyEqual(testCase,nnz(trigger_only{1}([1:3 15358:end])),0)
+[~,mask] = concatenate_eeg_segments(trigger_only,s,edf,{'Fp1'},range);
+verifyEqual(testCase,find(mask),256+(4:15357))
+
+% The physiological correction cancels the trigger fit. Applying the
+% trigger-only mask first would incorrectly discard both HD endpoints.
+timing = struct('offset_sec',0.010,'drift_sec_per_sec',-0.0004);
+[corrected,~,range] = resample_eeg_segments(data,s,edf,{'Fp1'},false,timing);
+verifyEqual(testCase,range,[1 15361])
+% Compare with the same filters on an unshifted clock, including their
+% edge transients. Filtering need not preserve the raw endpoint values.
+s.trigger_intercept_sec = 0;
+s.trigger_drift_sec_per_sec = 0;
+unshifted = resample_eeg_segments(data,s,edf,{'Fp1'});
+verifyEqual(testCase,corrected{1},unshifted{1},'AbsTol',1e-9)
+end
+
+function testAllTriggerFitWithFractionalPhysiologicalCorrection(testCase)
+[s, edf, data] = fixture(1,240,128);
+s.eeg_duration_sec = 240;
+s.trigger_intercept_sec = -0.0073;
+s.trigger_drift_sec_per_sec = 45e-6;
+timing = struct('offset_sec',0.1655,'drift_sec_per_sec',-0.000123);
+% Synthesize HD samples by applying the two forward time relations.
+trigger_time = -0.0073 + (1+45e-6)*(0:120000)/500;
+clinical_time = (trigger_time-0.1655)/(1-0.000123);
+data{1} = sin(2*pi*10*clinical_time);
+[out,~,range] = resample_eeg_segments(data,s,edf,{'Fp1'},false,timing);
+t = (0:240*256)/256;
+inside = t >= 80 & t < 160;
+verifyEqual(testCase,out{1}(inside),sin(2*pi*10*t(inside)),'AbsTol',5e-4)
+verifyEqual(testCase,range,[1 floor(clinical_time(end)*256)+1])
+end
+
+function testIncompleteOrInvalidTriggerFitCannotFallBackToEndpoints(testCase)
+[s, edf, data] = fixture(1,4,128);
+apply = @(segment) resample_eeg_segments(data,segment,edf,{'C3'});
+s.eeg_duration_sec = 4;
+s.trigger_intercept_sec = 0;
+verifyError(testCase,@() apply(s),'hd_sample_map:IncompleteFit')
+s.trigger_drift_sec_per_sec = -1;
+verifyError(testCase,@() apply(s),'hd_sample_map:InvalidFit')
+s.trigger_drift_sec_per_sec = 0;
+s.trigger_intercept_sec = NaN;
+verifyError(testCase,@() apply(s),'hd_sample_map:InvalidFit')
+end
+
 function testShiftedGridDoesNotPinEndpoints(testCase)
 [segments, edf, data] = fixture(2, 4, 128);
 timing = struct('offset_sec', {0.25, -0.25}, ...

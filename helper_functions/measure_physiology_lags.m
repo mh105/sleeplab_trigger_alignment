@@ -22,7 +22,7 @@ if nargin < 8
     hd_pairs = {[1 2], [1 3], [4 5]};
     data = eeg_input.EEG.data;
     first = segment.eeg_start_sample;
-    hd_rate = (segment.eeg_end_sample - first) / duration;
+    [source_offset, hd_rate] = hd_sample_map(segment,duration);
     bounds = [first segment.eeg_end_sample];
 else
     labels = {'VEOGL','M2','Fp2','Lm-Rm'};
@@ -30,6 +30,7 @@ else
     hd_pairs = {[1 2], [1 3], 4};
     data = resampled.data;
     first = 1;
+    source_offset = 0;  % The delivered samples are already on the EDF grid.
     hd_rate = fs;
     % Leave the high-pass filter transients and zero-filled edges out.
     bounds = resampled.valid_range + [60 -60]*fs;
@@ -93,8 +94,8 @@ for p = 1:3
         inputs = (w-1)*count + (1:count);
         t = centers(w);
         % All indices below are zero-based until the actual array lookup.
-        k0 = ceil((t-33)*hd_rate);
-        k1 = floor((t+33)*hd_rate);
+        k0 = ceil(source_offset + (t-33)*hd_rate);
+        k1 = floor(source_offset + (t+33)*hd_rate);
         if first+k0 < bounds(1) || first+k1 > bounds(2)
             windows.status(row) = "edge";
             quality{p}.status(inputs) = "edge";
@@ -123,7 +124,7 @@ for p = 1:3
             y = y-clinical(2,:);
         end
         y = filtfilt(esos,egain,y);
-        position = ((t-30) + (0:60*fs-1)/fs)*hd_rate - k0;
+        position = source_offset + ((t-30) + (0:60*fs-1)/fs)*hd_rate - k0;
         x = interp1(0:numel(x)-1,x,position,'linear');
         y = y(1+3*rate : rate/fs : 63*rate);
         x = normalize_window(x);

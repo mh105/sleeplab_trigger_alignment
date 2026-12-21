@@ -45,12 +45,14 @@ end
 function testCardiacOnlyVerificationOnResampledSamples(testCase)
 % A dead E1 disables both EOG comparisons. The delivered cardiac row
 % must pass through the same resampling map as the three HD outputs.
-duration = 1266;
-args = make_fixture(64,duration,-0.25,18e-6);
+duration = 1270;
+args = make_fixture(64,duration,-0.25,18e-6,0.013,42e-6);
 args{6}{1}(:) = 0;
 before = measure_physiology_lags(args{:});
 fit = fit_physiology_alignment(before,duration,1);
 verifyEqual(testCase,fit.reference,"ECG")
+verifyEqual(testCase,fit.offset_sec,-0.25,'AbsTol',0.001)
+verifyEqual(testCase,fit.drift_sec_per_sec,18e-6,'AbsTol',1e-6)
 [segments,labels] = truncate_eeg_segments(args{1},args{2}, ...
     {'VEOGL','M2','Fp2'},{},true);
 verifyEqual(testCase,labels,{'VEOGL','M2','Fp2','Lm-Rm'})
@@ -69,6 +71,16 @@ aligned.data(end,:) = circshift(aligned.data(end,:),32);
 wrong = measure_physiology_lags(args{:},aligned);
 verifyError(testCase,@() verify_physiology_alignment(before,wrong,fit,duration,1), ...
     'verify_physiology_alignment:ResidualDelay')
+end
+
+function testFittedClockMovesWindowPaddingAndInterpolationTogether(testCase)
+% The first HD sample is 10 ms later than the first EDF pulse. Do not
+% borrow earlier HD data to fill the first window's filter padding.
+args = make_fixture(128,126,0.35,0,0.010,-100e-6);
+[w, q] = measure_physiology_lags(args{:});
+verifyEqual(testCase, w.status, [repmat("edge",3,1); repmat("accepted",3,1)])
+verifyTrue(testCase, all(q.status(q.time_sec == 33) == "edge"))
+verifyEqual(testCase, w.delay_sec(4:6), repmat(0.35,3,1), 'AbsTol', 0.001)
 end
 
 function testOverridesAndFaultyMastoid(testCase)
@@ -186,7 +198,7 @@ verifyEqual(testCase,w.status(1),"unavailable")
 verifyEqual(testCase,nnz(quality.status=="same source"),2)
 end
 
-function args = make_fixture(trigger_rate, duration, delay, drift)
+function args = make_fixture(trigger_rate, duration, delay, drift, intercept, trigger_drift)
 % Independent broadband sources on a shared physical time axis. The HD
 % clock differs from 500 Hz and both recordings have nonzero start indices.
 hd_span = 500*duration + round(duration/20);
@@ -195,7 +207,15 @@ edf_prefix = 4*trigger_rate + 17;
 segment = table(hd_prefix+1, hd_prefix+1+hd_span, ...
     edf_prefix+1, edf_prefix+1+duration*trigger_rate, 'VariableNames', ...
     {'eeg_start_sample','eeg_end_sample','edf_start_sample','edf_end_sample'});
-hd_t = ((0:hd_prefix+hd_span)-hd_prefix) * duration/hd_span;
+hd_samples = (0:hd_prefix+hd_span)-hd_prefix;
+if nargin > 4
+    segment.eeg_duration_sec = hd_span/500;
+    segment.trigger_intercept_sec = intercept;
+    segment.trigger_drift_sec_per_sec = trigger_drift;
+    hd_t = intercept + (1+trigger_drift)*hd_samples/500;
+else
+    hd_t = hd_samples * duration/hd_span;
+end
 hd_t = (hd_t-delay)/(1+drift);
 edf_t = (0:(duration+8)*512-1)/512 - edf_prefix/trigger_rate;
 stream = RandStream('mt19937ar','Seed',123);

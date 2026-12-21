@@ -6,6 +6,7 @@ function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, chann
 % The voltage report and plot still run. The EDF can clip out-of-range samples.
 % Fifth argument: 'off' (default), 'report' (assess only), or 'apply'
 % (require validated EOG/ECG timing for every trigger-matched segment).
+% All three modes fit the trigger clock from every matched pulse per segment.
 % Example: align_recordings('sas_058', 'Auto', {}, false, 'report')
 
 if nargin < 2 || isempty(trig_channel)
@@ -130,12 +131,12 @@ figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, 
 [trigger_match_result, eeg_input, edf_input, sanity_figure_handle] = match_triggers(eeg_input, edf_input, true);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 4, '2_trigger_alignment');
 
-% 4.3) extract continuous matched-up segments based on matched-up trigger intervals
+% 4.3) Preserve the observed segment bounds and fit each trigger clock.
 [matched_segments, sanity_figure_handle, segment_residuals] = ...
     extract_segments(trigger_match_result, eeg_input, edf_input, true);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 4, '3_clock_drift');
 
-% 4.4-4.5) Preserve all original trigger bounds and measure timing before
+% 4.4-4.5) Measure residual delay on the fitted trigger clock before
 % substitution. Produce diagnostics for every segment even if one fails.
 timing_args = {};
 if physiology_mode ~= "off"
@@ -148,8 +149,9 @@ if physiology_mode ~= "off"
     for s = 1:height(matched_segments)
         segment = matched_segments(s,:);
         trigger_residuals = segment_residuals{s};
-        [measurements{s}, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
-            header_all, signalHeader_all, signalCell_all, channel_overrides);
+        [measurements{s}, channel_quality] = measure_physiology_lags( ...
+            segment, eeg_input, edf_input, header_all, signalHeader_all, ...
+            signalCell_all, channel_overrides);
         report_base{s} = fullfile(clinical_directory, sprintf( ...
             '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
         writetable(measurements{s},[report_base{s} '.csv'])
@@ -158,7 +160,7 @@ if physiology_mode ~= "off"
         fprintf('Segment %d physiology measurements saved to %s.csv\n',s,report_base{s})
         if ~isempty(channel_quality)
             fprintf('Segment %d channel checks before cross-correlation (window counts)\n',s)
-            disp(groupcounts(channel_quality,{'pair','system','channel','status'}),false)
+            disp(groupsummary(channel_quality,{'pair','system','channel','status'}),false)
         end
         timing = [];
         rejection = '';
@@ -207,7 +209,7 @@ include_cardiac = physiology_mode == "apply" && ...
 mark_step_done(5);
 
 %% Resample HD-EEG signal into EDF sampling rate
-% Resample each segment separately based on effective sampling rate relative to EDF clock
+% Compose each fitted trigger clock with any physiological timing adjustment.
 [resampled_eeg_segment_data, resampling_figure_handles, valid_ranges] = ...
     resample_eeg_segments(eeg_segment_data, matched_segments, edf_input, ...
     resampling_names, true, timing_args{:});
