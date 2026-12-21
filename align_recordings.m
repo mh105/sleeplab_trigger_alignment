@@ -1,9 +1,12 @@
-function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides, no_bound_check)
+function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides, no_bound_check, physiology_mode)
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
 % Use align_recordings('sas_058', 'Auto') to find and scale the EDF trigger.
 % Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
 % Set no_bound_check to true to continue past the step 8 threshold of 5%.
 % The voltage report and plot still run. The EDF can clip out-of-range samples.
+% Fifth argument: 'off' (default), 'report' (assess only), or 'apply'
+% (require validated EOG/ECG timing for every trigger-matched segment).
+% Example: align_recordings('sas_058', 'Auto', {}, false, 'report')
 
 if nargin < 2 || isempty(trig_channel)
     trig_channel = 'TcPPG';
@@ -14,8 +17,17 @@ end
 if nargin < 4
     no_bound_check = false;
 end
+if nargin < 5
+    physiology_mode = 'off';
+end
 assert(islogical(no_bound_check) && isscalar(no_bound_check), ...
     'align_recordings:InvalidBoundFlag', 'no_bound_check must be a logical scalar.')
+assert(((ischar(physiology_mode) && isrow(physiology_mode)) || ...
+    (isstring(physiology_mode) && isscalar(physiology_mode))) && ...
+    any(strcmpi(physiology_mode, {'off','report','apply'})), ...
+    'align_recordings:InvalidPhysiologyMode', ...
+    'physiology_mode must be ''off'', ''report'' or ''apply''.')
+physiology_mode = lower(string(physiology_mode));
 
 figure_cleanup = {};
 
@@ -57,10 +69,17 @@ progress_steps = { ...
     'Final output EDF channels prepared'; ...
     'Final sanity checks completed'; ...
     'Aligned EDF saved'};
+if physiology_mode ~= "off"
+    progress_steps{4} = 'Triggers matched and physiological timing validated';
+    if physiology_mode == "report"
+        progress_steps = progress_steps(1:4);
+    end
+end
 progress_step_count = numel(progress_steps);
 mark_step_done = @(step_i) fprintf('  [%s%s] %2d/%d  [done] %s\n', repmat('=', 1, step_i), repmat('-', 1, progress_step_count - step_i), step_i, progress_step_count, progress_steps{step_i});
 
 fprintf('\nAlignment checklist\n')
+fprintf('Physiological timing: %s\n',physiology_mode)
 fprintf('  [%s] %2d/%d  [ ] Ready\n', repmat('-', 1, progress_step_count), 0, progress_step_count)
 
 %% Load all data
@@ -114,7 +133,58 @@ figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, 
 % 4.3) extract continuous matched-up segments based on matched-up trigger intervals
 [matched_segments, sanity_figure_handle] = extract_segments(trigger_match_result, eeg_input, edf_input, true);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 4, '3_clock_drift');
+
+% 4.4-4.5) Preserve all original trigger bounds and measure timing before
+% substitution. Produce diagnostics for every segment even if one fails.
+timing_args = {};
+if physiology_mode ~= "off"
+    assessment = cell(height(matched_segments),1);
+    measurements = cell(size(assessment));
+    report_base = cell(size(assessment));
+    first_failure = [];
+    channel_mapping = get_hd_eeg_channel_mapping(channel_overrides);
+    for s = 1:height(matched_segments)
+        segment = matched_segments(s,:);
+        measurements{s} = measure_physiology_lags(segment, eeg_input, edf_input, ...
+            header_all, signalHeader_all, signalCell_all, channel_overrides);
+        report_base{s} = fullfile(clinical_directory, sprintf( ...
+            '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
+        writetable(measurements{s},[report_base{s} '.csv'])
+        fprintf('Segment %d physiology measurements saved to %s.csv\n',s,report_base{s})
+        timing = [];
+        rejection = '';
+        try
+            timing = fit_physiology_alignment(measurements{s},segment.edf_duration_sec,s);
+        catch exception
+            if ~startsWith(exception.identifier,'fit_physiology_alignment:')
+                rethrow(exception)
+            end
+            rejection = exception.message;
+            fprintf('\nRejected segment %d: %s\n',s,rejection)
+            if isempty(first_failure)
+                first_failure = exception;
+            end
+        end
+        assessment{s} = timing;
+        save([report_base{s} '.mat'],'segment','timing','rejection', ...
+            'channel_mapping','trigger_Fs','edf_Fs','physiology_mode')
+        h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec,s);
+        figure_cleanup{end + 1} = save_and_track_alignment_figure(h, ...
+            clinical_directory,subject_code,4,sprintf('4_seg%02d_physiology',s));
+    end
+    if ~isempty(first_failure)
+        rethrow(first_failure)
+    end
+    timing_args = {vertcat(assessment{:})};
+end
 mark_step_done(4);
+if physiology_mode == "report"
+    fprintf('Physiology report complete. No EDF was written.\n')
+    if nargout == 0
+        figure_cleanup = {};
+    end
+    return
+end
 
 %% Truncate relevant HD-EEG channels to within segment sample bounds
 % Segment 8 scalp EEG channels as well as M1 and M2 analogs for re-referencing
@@ -123,13 +193,17 @@ mark_step_done(5);
 
 %% Resample HD-EEG signal into EDF sampling rate
 % Resample each segment separately based on effective sampling rate relative to EDF clock
-[resampled_eeg_segment_data, resampling_figure_handles] = resample_eeg_segments(eeg_segment_data, matched_segments, edf_input, aligned_eeg_channel_names, true);
+[resampled_eeg_segment_data, resampling_figure_handles, valid_ranges] = ...
+    resample_eeg_segments(eeg_segment_data, matched_segments, edf_input, ...
+    aligned_eeg_channel_names, true, timing_args{:});
 figure_cleanup{end + 1} = save_and_track_alignment_figure(reshape([resampling_figure_handles.trace(:).'; resampling_figure_handles.spectrum(:).'], [], 1), clinical_directory, subject_code, 6, reshape([compose("seg%02d_1_trace", 1:height(matched_segments)); compose("seg%02d_2_spectrum", 1:height(matched_segments))], [], 1));
 mark_step_done(6);
 
 %% Concatenate matched segments with zero padding to the same length as the entire EDF length
 % Join resampled segments and output a within-segment mask for faulty clinical signal detection
-[aligned_eeg_data, matched_edf_sample_mask] = concatenate_eeg_segments(resampled_eeg_segment_data, matched_segments, edf_input, aligned_eeg_channel_names);
+[aligned_eeg_data, matched_edf_sample_mask] = concatenate_eeg_segments( ...
+    resampled_eeg_segment_data, matched_segments, edf_input, ...
+    aligned_eeg_channel_names, valid_ranges);
 mark_step_done(7);
 
 %% Insert the concatenated EEG channel data into EDF file

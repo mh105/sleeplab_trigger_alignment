@@ -1,0 +1,97 @@
+function h = plot_physiology_alignment(windows, timing, duration_sec, segment_i)
+%PLOT_PHYSIOLOGY_ALIGNMENT Show timing evidence for one trigger segment.
+%   TIMING is the result of fit_physiology_alignment, or [] on rejection.
+%   Rejected windows appear only in the coverage plot. Their candidate lags
+%   can be arbitrarily far from the measurements used for alignment.
+
+pairs = ["EOG_M2", "EOG_bipolar", "ECG"];
+names = ["EOG (E1 - M2)", "EOG (E1 - E2)", "ECG II"];
+colors = [0.00 0.36 0.68; 0.04 0.58 0.46; 0.81 0.30 0.05];
+ink = [0.11 0.20 0.29];
+if duration_sec >= 3600
+    unit = 3600;
+    time_label = 'Hours from first matched trigger in segment';
+else
+    unit = 60;
+    time_label = 'Minutes from first matched trigger in segment';
+end
+span = [0 duration_sec] / unit;
+has_fit = ~isempty(timing);
+h = figure('Color', 'w');
+layout = tiledlayout(h, 3 + 2*has_fit, 1, 'TileSpacing', 'compact', ...
+    'Padding', 'compact');
+delay = nexttile(layout, [2 1]);
+hold(delay, 'on')
+ylabel(delay, 'HD delay (ms)')
+title(delay, 'After trigger alignment, positive delay means HD appears late')
+if has_fit
+    residual = nexttile(layout, [2 1]);
+    hold(residual, 'on')
+    yline(residual, 0, '-', 'Color', ink)
+    title(residual, 'Measured delay minus the selected fit')
+    ylabel(residual, 'Residual (ms)')
+    summary = sprintf('Segment %d   |   %s fit   |   Start %+.2f ms   |   Change %+.2f ms', ...
+        segment_i, names(pairs == timing.reference), 1000*timing.offset_sec, ...
+        1000*timing.drift_sec_per_sec*duration_sec);
+    panels = [delay residual];
+else
+    summary = sprintf('Segment %d   |   Physiological alignment rejected', segment_i);
+    panels = delay;
+end
+title(layout, summary, 'FontSize', 16, 'Color', ink)
+
+coverage = nexttile(layout);
+hold(coverage, 'on')
+counts = strings(1,3);
+for p = 1:3
+    if isempty(windows)
+        counts(p) = names(p) + "   0/0";
+        continue
+    end
+    rows = windows(windows.pair == pairs(p),:);
+    good = rows.status == "accepted";
+    t = rows.time_sec(good);
+    plot(delay, t/unit, 1000*rows.delay_sec(good), '.', ...
+        'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
+    if has_fit
+        fitted = timing.offset_sec + timing.drift_sec_per_sec*t;
+        plot(residual, t/unit, 1000*(rows.delay_sec(good)-fitted), '.', ...
+            'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
+    end
+    plot(coverage, rows.time_sec(~good)/unit, p*ones(nnz(~good),1), ...
+        'x', 'Color', [0.56 0.60 0.64], 'MarkerSize', 6)
+    plot(coverage, t/unit, p*ones(nnz(good),1), '|', ...
+        'Color', colors(p,:), 'MarkerSize', 11, 'LineWidth', 1.5)
+    counts(p) = sprintf('%s   %d/%d', names(p), nnz(good), height(rows));
+end
+if has_fit
+    endpoints = timing.offset_sec + timing.drift_sec_per_sec*[0 duration_sec];
+    plot(delay, span, 1000*endpoints, '--', 'Color', ink, ...
+        'LineWidth', 1.8, 'DisplayName', 'Selected fit')
+end
+if isempty(windows) || ~any(windows.status == "accepted")
+    if isempty(windows)
+        message = 'Segment too short for a measurement window';
+    else
+        message = 'No windows passed the signal and peak checks';
+    end
+    text(delay, 0.5, 0.5, message, 'Units', 'normalized', ...
+        'HorizontalAlignment', 'center', 'FontSize', 13)
+else
+    legend(delay, 'Location', 'northoutside', 'Orientation', 'horizontal', 'Box', 'off')
+end
+
+title(coverage, 'Accepted windows / total by pair     |     Gray crosses mark excluded windows')
+set(coverage, 'YTick', 1:3, 'YTickLabel', counts, 'YDir', 'reverse', ...
+    'YLim', [0.5 3.5], 'Tag', 'physiology_coverage')
+xlabel(coverage, time_label)
+set(delay, 'Tag', 'physiology_delay')
+if has_fit
+    set(residual, 'Tag', 'physiology_residual')
+end
+set(panels, 'YGrid', 'on', 'XTickLabel', [])
+panels = [panels coverage];
+set(panels, 'XGrid', 'on', 'FontSize', 11, 'Box', 'off')
+linkaxes(panels, 'x')
+xlim(delay, span)
+end
