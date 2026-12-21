@@ -26,8 +26,8 @@ alone would therefore introduce offsets that grow over the night.
 The Stanford trigger schedule provides repeated landmarks. Four consecutive
 `64` triggers delimit a recurring cycle; the intervening `63` triggers carry a
 distinctive interval pattern. The pipeline compares that pattern between the
-two systems, excludes unsafe gaps, and estimates the HD-EEG sampling rate
-separately within each continuous matched segment.
+two systems, excludes unsafe gaps, and uses every matched pulse in each
+continuous segment to estimate its clock offset and rate.
 
 The optional physiology check measures any residual delay between the
 trigger-based alignment and the original EOG and ECG waveforms. It fits
@@ -72,8 +72,8 @@ The ten rows below correspond to the progress checklist for a full run of
 
 ## Requirements
 
-- MATLAB R2025b, the release used to validate the current test suite. Earlier
-  releases have not been tested for this repository.
+- MATLAB R2025b or later. The all-trigger timing changes were tested with
+  R2026a.
 - Signal Processing Toolbox (`buttord`, `butter`, `zp2sos`, `filtfilt`,
   `kaiserord`, `kaiser`, `pwelch`, and `dpss`).
 - Statistics and Machine Learning Toolbox, used by the spectrogram QA scaling
@@ -219,10 +219,12 @@ The optional fifth argument, `physiology_mode`, accepts three values.
 
 | Mode | Action |
 | --- | --- |
-| `'off'` (default) | Use the existing trigger-based mapping. |
+| `'off'` (default) | Align from the fitted trigger clock alone. |
 | `'report'` | Estimate and validate residual delays in all matched segments. Finish after Step 4 without writing an EDF. |
 | `'apply'` | Recompute the estimates, apply the correction and verify the result before export. |
 
+All modes use the linear fit across all matched pulses. This changes the
+timing of trigger-only exports relative to the older endpoint method.
 All modes retain the date, trigger and segment checks. In either physiology
 mode, a failed fit in any segment raises an error after saving the Step 4
 diagnostics. `no_bound_check` cannot override a timing failure. A previously
@@ -470,17 +472,25 @@ excluded even if their trigger timing otherwise matches. The resulting table
 includes inclusive EEG and EDF start/end samples, durations, source
 chunk/interval identifiers, and clock-drift metrics.
 
-For every segment, cumulative
+For each segment, Step 4.3 counts each trusted pulse once, including the
+last destination. Let `x` and `y` be elapsed HD and EDF seconds, each
+measured from its own first matched pulse. Least squares fits the line
 
 ```text
-EDF elapsed time - HD-EEG elapsed time
+y - x = c + d*x
+y_fit = c + (1 + d)*x
 ```
 
-is fit as a linear function of HD-EEG elapsed time. The maximum detrended
-residual must remain within the trigger-matching tolerance. This guards the
-later constant-rate resampling step against nonlinear clock behavior inside a
-segment. The table is printed, and the current entry point also plots the drift
-series because it passes `true`.
+The segment table records `trigger_count`, `trigger_intercept_sec` (`c`)
+and `trigger_drift_sec_per_sec` (`d`). Multiply `d` by one million to
+obtain ppm. The observed first and last pulses still bound the segment.
+The fitted line can miss either endpoint. With just two pulses it passes
+through both and there is no independent check of linearity.
+
+The maximum absolute residual `y - y_fit` must remain within the trigger
+matching tolerance. The Step 4.3 figure shows cumulative `y - x` for each
+segment. The optional third output of `extract_segments` contains a table
+of pulse times and residuals for each segment.
 
 </details>
 
@@ -490,7 +500,9 @@ The trigger matches define the continuous regions and the initial mapping.
 An EDF trigger input can differ in timing from the clinical channels. In
 `'report'` and `'apply'` modes, [measure_physiology_lags](helper_functions/measure_physiology_lags.m)
 measures the remaining HD delay relative to the original EDF, before any
-channel substitution. A positive delay means the HD waveform appears late.
+channel substitution. [hd_sample_map](helper_functions/hd_sample_map.m)
+inverts the fitted trigger clock for the padded HD windows and their
+interpolation positions. A positive delay means the HD waveform appears late.
 
 | Pair | HD sources (defaults) | Original EDF | Band | Minimum absolute correlation |
 | --- | --- | --- | --- | ---: |
@@ -507,7 +519,10 @@ that comparison unavailable. This does not relax the required output montage.
 The estimator checks 60-second windows with three seconds of filter padding
 on each side inside the segment. It rejects nonfinite or flat signals,
 clinical saturation and excessive clinical EOG or mastoid voltage locally.
-Step 8 still makes the separate whole-recording mastoid replacement decision.
+Each input gets its own status before differencing and cross-correlation.
+Only the first comparison needs clinical M2. The other two comparisons
+can remain usable even if M2 fails. Step 8 still decides whether to replace
+the clinical mastoids using the final supported samples.
 Forward-backward filters run at the native rates before comparison on the
 256 Hz grid. Clinical rates come from the EDF header and must be integer
 multiples of 256 Hz. Each pair searches ±2 s independently. The absolute
@@ -522,6 +537,12 @@ opposite-polarity QRS peaks. A quadratic interpolation refines the peak location
 fits an offset and linear change separately for each pair. It takes the median
 of the pairwise slopes between time-bin medians and validates predictions by
 holding out each time bin in turn. The current thresholds are provisional.
+
+The delay is signed. For example, a change from −285 to −261 ms over two
+hours means HD appears early by a shrinking amount. The residual slope is
++12 ms per hour, even though both delays are negative. Changing the
+trigger fit changes the reference for these delays. Always remeasure them
+against the trigger fit used for resampling.
 
 - Require at least 20 accepted windows for a fit, with two or more in at
   least eight of ten equal time bins, including the first and last. Gaps
@@ -546,12 +567,26 @@ Review the following files in `clinical` for each segment.
   the segment start, source pair, delay in seconds, signed peak, nearby and
   distant competing peak magnitudes and window status. Only `accepted`
   windows enter the fit.
-- The accompanying `.mat` holds the segment bounds, HD mapping, sampling
-  rates, mode and fit results or rejection reason. The columns of
+- `_channels.csv` lists each window's pair, system, source channel and
+  screening status. Shared inputs appear once per pair. For a signal with
+  several faults the recorded status takes the first applicable reason in
+  this order — nonfinite, flat, clipped, high voltage. A status of `ok`
+  refers to that input alone. The main CSV records the comparison outcome.
+  The log summarizes window counts by channel and status.
+- `_triggers.csv` records observed EDF elapsed time (`time_sec`), HD
+  elapsed time (`eeg_elapsed_sec`) and `residual_sec` for each matched pulse.
+- The accompanying `.mat` holds the segment bounds and clock coefficients,
+  `trigger_residuals`, `channel_quality`, HD mapping, sampling rates, mode
+  and fit results or rejection reason. The columns of
   `timing.pair_models_sec` are the start delay and the total change in
   seconds, ordered by `timing.pair_names`.
 - `<subject>_alignment_check_step4_4_segNN_physiology.png` shows accepted
-  delays and coverage. A successful fit also shows the model and residuals.
+  delays, coverage and detrended trigger residuals on a common EDF time
+  axis. A successful fit also shows the model and physiological residuals.
+  Positive trigger residuals mean EDF pulses arrived late relative to the
+  trigger fit. Positive physiological residuals mean HD waveforms appeared
+  late relative to the selected physiological fit. A shared timing change
+  can therefore appear with opposite signs in the two panels.
 
 The fit cannot establish which hardware caused a delay or extend support
 past lost triggers.
@@ -607,37 +642,39 @@ list as an ad hoc field in `eeg_input` or `edf_input`.
 
 Each continuous HD-EEG segment is mean-centered, high-pass filtered, protected
 against aliasing, and evaluated directly on the exact 256 Hz EDF sample grid.
-The EDF duration between matched trigger anchors determines the initial
-resampling ratio. Optional physiology refinement adjusts this ratio and the
-starting position in the same interpolation pass.
+The fitted trigger clock determines the initial sampling positions.
+Optional physiology refinement adjusts both the offset and the rate in
+the same interpolation pass.
 
 <details>
 <summary><strong>Technical details: timing and exact output length</strong></summary>
 
-For each segment, the effective HD-EEG rate is
+The observed EDF trigger bounds determine the output size.
 
 ```text
-edf_duration_sec   = (edf_end - edf_start) / edf_trigger_Fs
-effective_eeg_Fs   = (eeg_end - eeg_start) / edf_duration_sec
 target_sample_span = (edf_end - edf_start) * (edf_Fs / edf_trigger_Fs)
 output_count       = round(target_sample_span) + 1
 ```
 
-The `+1` preserves both inclusive anchor samples. Zero-based output position
-`k = 0, ..., target_sample_span` maps to
+The `+1` includes both anchor positions. Let `t = k / edf_Fs` be the
+clinical time of zero-based output index `k` within the segment. Step 4.5
+estimates the **additional** HD delay `a + b*t` after trigger alignment.
+Both terms are zero in trigger-only mode. Step 6 uses the same inverse
+trigger clock as Step 4.4 to compute the zero-based source position.
 
 ```text
-k * eeg_sample_span / target_sample_span
+trigger_hd_rate = nominal_hd_Fs / (1 + d)
+source_position = trigger_hd_rate * ((a - c) + (1 + b)*t)
+effective_hd_Fs = trigger_hd_rate * (1 + b)
 ```
 
-on the input segment when using triggers alone. For physiology refinement,
-let `t = k / edf_Fs` and let the estimated additional HD delay be
-`a + b*t` seconds. The input position becomes
-`effective_eeg_Fs * (a + (1 + b)*t)`. The filters use the adjusted rate
-`effective_eeg_Fs * (1 + b)`. This map applies to all HD rows. Clinical
+The combined HD-to-EDF elapsed-time ratio is `(1 + d) / (1 + b)`.
+The filters use `effective_hd_Fs`. This map applies to all HD rows. Clinical
 channels and trigger samples retain their EDF time coordinates.
 The helper asserts the target span is integral and verifies the output
-length for every segment.
+length for every segment. For direct helper calls with legacy segment
+tables lacking both fitted coefficients, the original endpoint ratio is
+used. A partial fit raises an error.
 
 </details>
 
@@ -698,8 +735,8 @@ checks the selected reference against the original clinical recording.
 The resampled segments are placed at their matching positions on an array with
 the exact length of the original EDF C3 channel. Samples before the first
 segment, between segments, and after the last segment remain zero.
-With physiology refinement, the mapped input center must also fall inside
-the same HD segment. Unsupported edge samples stay zero in the working
+In every mode, the final mapped input center must also fall inside the
+same HD segment. Unsupported edge samples stay zero in the working
 array and are excluded from the Step 8 mask. The code never fills them
 with data from an adjacent segment.
 
@@ -725,7 +762,7 @@ and its converted EDF bounds. It derives the total scalp sample count from the
 length of `edf_input.DC_trace` and the trigger-to-scalp sampling-rate ratio,
 then preallocates zeros so unmatched or unsafe regions are explicit in every
 aligned channel, including `VEOGL`. Its second output is a logical vector
-marking the same inclusive placement ranges. That single mask defines the
+marking the supported portion of each placement range. That mask defines the
 samples used by both fault detection and bounds QA.
 
 </details>
@@ -845,6 +882,7 @@ With plotting enabled throughout the current entry point, it opens:
 - the native clinical EDF trigger, C3, M1, and E2 channels;
 - the original/aligned/EDF trigger timeline;
 - a clock-drift plot with one trace per segment;
+- in physiology modes, a timing and residual plot for each segment;
 - per-segment time-trace and Welch-spectrum resampling checks;
 - all 12 final output EDF rows with native writer bounds;
 - native-versus-aligned C3:M2 spectrograms; and
@@ -861,7 +899,8 @@ exporting them. Clearing a captured
 still closes the tracked set without affecting unrelated figures. The current
 filename tails after the common `<subject_code>_alignment_check_` prefix
 are `step3_clinical_trigger_c3_m1_e2`, `step4_1_trigger_intervals`,
-`step4_2_trigger_alignment`, `step4_3_clock_drift`, `step6_segNN_1_trace`,
+`step4_2_trigger_alignment`, `step4_3_clock_drift`, optionally
+`step4_4_segNN_physiology`, `step6_segNN_1_trace`,
 `step6_segNN_2_spectrum`, `step8_scalp_substitution`, `step9_1_spectrogram`, and
 `step9_2_eog`, each followed by `.png`.
 
@@ -961,7 +1000,8 @@ acquisition-date checks, automatic trigger selection, calibration, native
 64 Hz timing and placement, canonical-cycle
 inference, guarded EDF partial-cycle starts, final-validation restarts,
 `9001`/`9002` amplifier interruptions, trigger loss, terminal alignment, segment
-construction and linear-drift validation, signed EOG and ECG delays,
+construction, all-trigger fitting and linear-drift validation, per-channel
+screening, signed EOG and ECG delays, composition of both clock adjustments,
 physiology fallback and rejection, exact EDF-grid resampling, filter
 response, zero padding and matched-sample masks, faulty-clinical detection,
 both channel-substitution pathways, the optional 5% rejection threshold, QA plots,
