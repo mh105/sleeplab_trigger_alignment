@@ -1,5 +1,5 @@
-function eeg_segment_data = truncate_eeg_segments( ...
-    matched_segments, eeg_input, aligned_eeg_channel_names, channel_overrides)
+function [eeg_segment_data, resampling_names] = truncate_eeg_segments( ...
+    matched_segments, eeg_input, aligned_eeg_channel_names, channel_overrides, include_cardiac)
 %TRUNCATE_EEG_SEGMENTS Extract ordered HD-EEG channels for each segment.
 %   EEG_SEGMENT_DATA = TRUNCATE_EEG_SEGMENTS(MATCHED_SEGMENTS, EEG_INPUT,
 %   ALIGNED_EEG_CHANNEL_NAMES) maps the requested aligned channel names to
@@ -7,12 +7,17 @@ function eeg_segment_data = truncate_eeg_segments( ...
 %   matched segment.
 %   Optional CHANNEL_OVERRIDES replaces selected default HD-EEG sources
 %   using a two-column cell array, for example {'C3', 'LL5'}.
+%   INCLUDE_CARDIAC appends a temporary Lm-Rm row solely for checking
+%   ECG timing on the delivered grid. RESAMPLING_NAMES includes this row.
 %
 %   Aligned channel: Fp1 Fp2 F3  F4  C3  C4  O1   O2   M1  M2  VEOGL
 %   HD-EEG channel:  L1  R1  LL2 RR2 LA2 RA2 LL11 RR11 LD6 RD6 VEOGL
 
 if nargin < 4
     channel_overrides = {};
+end
+if nargin < 5
+    include_cardiac = false;
 end
 channel_mapping = get_hd_eeg_channel_mapping(channel_overrides);
 requested_channel_names = aligned_eeg_channel_names;
@@ -37,6 +42,15 @@ if ~all(has_channel)
 end
 
 selected_eeg_data = eeg_input.EEG.data(eeg_channel_index, :);
+resampling_names = aligned_eeg_channel_names;
+if include_cardiac
+    lm = find(strcmp(eeg_channel_names,'Lm'));
+    rm = find(strcmp(eeg_channel_names,'Rm'));
+    assert(isscalar(lm) && isscalar(rm), ...
+        'truncate_eeg_segments:InvalidCardiacSources', ...
+        'ECG verification requires unique native Lm and Rm channels.')
+    resampling_names{end+1} = 'Lm-Rm';
+end
 eeg_segment_data = cell(height(matched_segments), 1);
 
 for segment_i = 1:height(matched_segments)
@@ -44,6 +58,11 @@ for segment_i = 1:height(matched_segments)
     end_sample = matched_segments.eeg_end_sample(segment_i);
     eeg_segment_data{segment_i} = ...
         selected_eeg_data(:, start_sample:end_sample);
+    if include_cardiac
+        eeg_segment_data{segment_i}(end+1,:) = ...
+            double(eeg_input.EEG.data(lm,start_sample:end_sample)) - ...
+            double(eeg_input.EEG.data(rm,start_sample:end_sample));
+    end
 end
 
 end

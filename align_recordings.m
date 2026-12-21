@@ -139,6 +139,7 @@ figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, 
 timing_args = {};
 if physiology_mode ~= "off"
     assessment = cell(height(matched_segments),1);
+    timing_figures = cell(1,height(matched_segments));
     measurements = cell(size(assessment));
     report_base = cell(size(assessment));
     first_failure = [];
@@ -169,12 +170,13 @@ if physiology_mode ~= "off"
         save([report_base{s} '.mat'],'segment','timing','rejection', ...
             'channel_mapping','trigger_Fs','edf_Fs','physiology_mode')
         h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec,s);
-        figure_cleanup{end + 1} = save_and_track_alignment_figure(h, ...
+        timing_figures{s} = save_and_track_alignment_figure(h, ...
             clinical_directory,subject_code,4,sprintf('4_seg%02d_physiology',s));
     end
     if ~isempty(first_failure)
         rethrow(first_failure)
     end
+    figure_cleanup = [figure_cleanup timing_figures];
     timing_args = {vertcat(assessment{:})};
 end
 mark_step_done(4);
@@ -187,16 +189,42 @@ if physiology_mode == "report"
 end
 
 %% Truncate relevant HD-EEG channels to within segment sample bounds
-% Segment 8 scalp EEG channels as well as M1 and M2 analogs for re-referencing
-eeg_segment_data = truncate_eeg_segments(matched_segments, eeg_input, aligned_eeg_channel_names, channel_overrides);
+% Keep native HD cardiac activity through the same resampling pass when
+% it supported an estimate. It is never substituted into the EDF.
+include_cardiac = physiology_mode == "apply" && ...
+    any(cellfun(@(fit) any(fit.support == "ECG"),assessment));
+[eeg_segment_data, resampling_names] = truncate_eeg_segments(matched_segments, ...
+    eeg_input, aligned_eeg_channel_names, channel_overrides, include_cardiac);
 mark_step_done(5);
 
 %% Resample HD-EEG signal into EDF sampling rate
 % Resample each segment separately based on effective sampling rate relative to EDF clock
 [resampled_eeg_segment_data, resampling_figure_handles, valid_ranges] = ...
     resample_eeg_segments(eeg_segment_data, matched_segments, edf_input, ...
-    aligned_eeg_channel_names, true, timing_args{:});
+    resampling_names, true, timing_args{:});
 figure_cleanup{end + 1} = save_and_track_alignment_figure(reshape([resampling_figure_handles.trace(:).'; resampling_figure_handles.spectrum(:).'], [], 1), clinical_directory, subject_code, 6, reshape([compose("seg%02d_1_trace", 1:height(matched_segments)); compose("seg%02d_2_spectrum", 1:height(matched_segments))], [], 1));
+% Verify the actual delivered samples while the channels are still separate.
+% Write evidence before the final gate so a failed check remains inspectable.
+if physiology_mode == "apply"
+    for s = 1:height(matched_segments)
+        segment = matched_segments(s,:);
+        valid_range = valid_ranges(s,:);
+        delivered.data = resampled_eeg_segment_data{s};
+        delivered.labels = resampling_names;
+        delivered.valid_range = valid_range;
+        after = measure_physiology_lags(segment, [], edf_input, header_all, ...
+            signalHeader_all, signalCell_all, {}, delivered);
+        clear delivered
+        writetable(after,[report_base{s} '_delivered.csv'])
+        save([report_base{s} '.mat'],'valid_range','-append')
+        delivery = verify_physiology_alignment(measurements{s},after, ...
+            assessment{s},segment.edf_duration_sec,s);
+        save([report_base{s} '.mat'],'delivery','-append')
+        if include_cardiac
+            resampled_eeg_segment_data{s}(end,:) = [];
+        end
+    end
+end
 mark_step_done(6);
 
 %% Concatenate matched segments with zero padding to the same length as the entire EDF length

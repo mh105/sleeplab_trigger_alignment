@@ -41,6 +41,33 @@ verifyEqual(testCase,fit.offset_sec,-0.22,'AbsTol',0.001)
 verifyEqual(testCase,fit.drift_sec_per_sec,18e-6,'AbsTol',1e-6)
 end
 
+function testCardiacOnlyVerificationOnResampledSamples(testCase)
+% A dead E1 disables both EOG comparisons. The delivered cardiac row
+% must pass through the same resampling map as the three HD outputs.
+duration = 1266;
+args = make_fixture(64,duration,-0.25,18e-6);
+args{6}{1}(:) = 0;
+before = measure_physiology_lags(args{:});
+fit = fit_physiology_alignment(before,duration,1);
+verifyEqual(testCase,fit.reference,"ECG")
+[segments,labels] = truncate_eeg_segments(args{1},args{2}, ...
+    {'VEOGL','M2','Fp2'},{},true);
+verifyEqual(testCase,labels,{'VEOGL','M2','Fp2','Lm-Rm'})
+[data,~,range] = resample_eeg_segments(segments,args{1},args{3},labels,false,fit);
+aligned.data = data{1};
+aligned.labels = labels;
+aligned.valid_range = range;
+after = measure_physiology_lags(args{:},aligned);
+delivery = verify_physiology_alignment(before,after,fit,duration,1);
+verifyLessThan(testCase,delivery.p95_abs_sec,0.001)
+verifyGreaterThan(testCase,nnz(after.status=="edge"),0)
+% A delivery error must be caught even if the pre-resampling fit was good.
+aligned.data(end,:) = circshift(aligned.data(end,:),32);
+wrong = measure_physiology_lags(args{:},aligned);
+verifyError(testCase,@() verify_physiology_alignment(before,wrong,fit,duration,1), ...
+    'verify_physiology_alignment:ResidualDelay')
+end
+
 function testOverridesAndFaultyMastoid(testCase)
 args = make_fixture(64, 66, 0.14, 0);
 args{2}.EEG.chanlocs(1).labels = 'ALT';

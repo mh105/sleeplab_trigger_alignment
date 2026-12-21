@@ -93,6 +93,16 @@ verifyError(testCase,@()fit_physiology_alignment(w,6000,1), ...
     'fit_physiology_alignment:TimingJump')
 end
 
+function testSmallUncertainDriftIsNotTreatedAsZero(testCase)
+% Overall slope is zero, but omitting the first time bin permits a
+% positive change over 5 ms and another omission gives negative drift.
+w = observations("ECG",0.56,0);
+bin_ms = [6 -5 -5 -3 -6 2 -6 -1 0 -1]';
+w.delay_sec = w.delay_sec + repelem(bin_ms,10)/1000;
+verifyError(testCase,@()fit_physiology_alignment(w,6000,1), ...
+    'fit_physiology_alignment:AmbiguousDrift')
+end
+
 function w = observations(name,offset,change)
 time_sec = (30:60:5999)';
 pair = repmat(name,100,1);

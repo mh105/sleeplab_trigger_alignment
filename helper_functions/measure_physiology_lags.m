@@ -1,25 +1,40 @@
 function windows = measure_physiology_lags(segment, eeg_input, edf_input, ...
-    header, signal_headers, signals, overrides)
+    header, signal_headers, signals, overrides, resampled)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
 % Each measurement uses a 60 s window, with 3 s of same-segment padding
 % on both sides for the filters. Positive delays mean HD appears late.
 % This is a measurement pass only. No resampled signal enters the output EDF.
+% For delivery checks, RESAMPLED supplies the actual Step 6 data, labels
+% and valid_range. The raw EEG and overrides are then unused.
 
-mapping = get_hd_eeg_channel_mapping(overrides);
-[~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
-hd_labels = [mapping(rows,2).', {'Lm','Rm'}];
 edf_labels = {'E1','M2','E2','ECG II'};
-hd_idx = unique_indices({eeg_input.EEG.chanlocs.labels}, hd_labels);
 edf_idx = unique_indices({signal_headers.signal_labels}, edf_labels);
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
 start_sec = (segment.edf_start_sample - 1) / edf_input.trigger_Fs;
-hd_rate = (segment.eeg_end_sample - segment.eeg_start_sample) / duration;
 fs = edf_input.Fs;
+if nargin < 8
+    mapping = get_hd_eeg_channel_mapping(overrides);
+    [~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
+    labels = [mapping(rows,2).', {'Lm','Rm'}];
+    idx = unique_indices({eeg_input.EEG.chanlocs.labels}, labels);
+    hd_pairs = {idx([1 2]), idx([1 3]), idx([4 5])};
+    data = eeg_input.EEG.data;
+    first = segment.eeg_start_sample;
+    hd_rate = (segment.eeg_end_sample - first) / duration;
+    bounds = [first segment.eeg_end_sample];
+else
+    idx = unique_indices(resampled.labels,{'VEOGL','M2','Fp2','Lm-Rm'});
+    hd_pairs = {idx([1 2]), idx([1 3]), idx(4)};
+    data = resampled.data;
+    first = 1;
+    hd_rate = fs;
+    % Leave the high-pass filter transients and zero-filled edges out.
+    bounds = resampled.valid_range + [60 -60]*fs;
+end
 n = max(0, floor((duration - 6) / 60));
 % Spread the spare seconds evenly before and after the measurement windows.
 centers = round(((duration - n*60)/2 + (0:n-1)'*60 + 30)*fs) / fs;
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
-hd_pairs = {[1 2], [1 3], [4 5]};
 edf_pairs = {[1 2], [1 3], 4};
 low = [4 4 5];
 min_r = [0.20 0.20 0.15];
@@ -32,9 +47,9 @@ if n == 0
 end
 
 for p = 1:3
-    h = hd_idx(hd_pairs{p});
+    h = hd_pairs{p};
     e = edf_idx(edf_pairs{p});
-    if any(h == 0) || any(e == 0) || h(1)==h(2)
+    if any(h == 0) || any(e == 0) || (numel(h)==2 && h(1)==h(2))
         continue
     end
     rates = [signal_headers(e).samples_in_record] / header.data_record_duration;
@@ -53,7 +68,11 @@ for p = 1:3
         % All indices below are zero-based until the actual array lookup.
         k0 = ceil((t-33)*hd_rate);
         k1 = floor((t+33)*hd_rate);
-        hd = double(eeg_input.EEG.data(h,segment.eeg_start_sample+(k0:k1)));
+        if first+k0 < bounds(1) || first+k1 > bounds(2)
+            windows.status(row) = "edge";
+            continue
+        end
+        hd = double(data(h,first+(k0:k1)));
         idx = round((start_sec+t-33)*rate) + (1:66*rate);
         clinical = zeros(numel(e),numel(idx));
         for c = 1:numel(e)
@@ -65,7 +84,11 @@ for p = 1:3
             windows.status(row) = "bad signal";
             continue
         end
-        x = filtfilt(hsos,hgain,hd(1,:)-hd(2,:));
+        x = hd(1,:);
+        if numel(h) == 2
+            x = x-hd(2,:);
+        end
+        x = filtfilt(hsos,hgain,x);
         y = clinical(1,:);
         if numel(e) == 2
             y = y-clinical(2,:);
