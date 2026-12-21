@@ -1,0 +1,145 @@
+function tests = test_physiology_resampling
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(~)
+project_path = fileparts(fileparts(mfilename('fullpath')));
+if isfolder(fullfile(project_path, 'helper_functions'))
+    addpath(fullfile(project_path, 'helper_functions'))
+end
+end
+
+function testZeroCorrectionPreservesTriggerMapping(testCase)
+[segments, edf, data] = fixture(1, 10, 128);
+data{1} = sin(2 * pi * 17 * (0:5000) / 500);
+timing = struct('offset_sec', 0, 'drift_sec_per_sec', 0);
+[original, ~, original_ranges] = resample_eeg_segments( ...
+    data, segments, edf, {'Fp1'});
+[corrected, ~, ranges] = resample_eeg_segments( ...
+    data, segments, edf, {'Fp1'}, false, timing);
+verifyEqual(testCase, corrected, original)
+verifyEqual(testCase, original_ranges, [1 2561])
+verifyEqual(testCase, ranges, original_ranges)
+[expected, expected_mask] = concatenate_eeg_segments( ...
+    original, segments, edf, {'Fp1'});
+[output, mask] = concatenate_eeg_segments( ...
+    corrected, segments, edf, {'Fp1'}, ranges);
+verifyEqual(testCase, output, expected)
+verifyEqual(testCase, mask, expected_mask)
+end
+
+function testOppositeCorrectionsStayInsideTheirSegments(testCase)
+% Segment 1 has late HD, segment 2 early HD. In both, the first row
+% marks clinical second 10 and the second marks clinical second 50.
+[segments, edf, data] = fixture(2, 60, 64);
+timing = struct('offset_sec', {0.25, -0.25}, ...
+    'drift_sec_per_sec', {0.002, -0.002});
+data{1}(1, 1 + 5135) = 1;  % 10.27 s
+data{1}(2, 1 + 25175) = 1; % 50.35 s
+data{2}(1, 1 + 4865) = 1;  %  9.73 s
+data{2}(2, 1 + 24825) = 1; % 49.65 s
+names = {'Fp1', 'VEOGL'};
+[resampled, ~, ranges] = resample_eeg_segments( ...
+    data, segments, edf, names, false, timing);
+last_1 = floor(59.75 * 256 / 1.002) + 1;
+first_2 = ceil(0.25 * 256 / 0.998) + 1;
+verifyEqual(testCase, ranges, [1 last_1; first_2 60 * 256 + 1])
+for s = 1:2
+    verifySize(testCase, resampled{s}, [2 60 * 256 + 1])
+    [~, peaks] = max(resampled{s}, [], 2);
+    verifyEqual(testCase, peaks, [10; 50] * 256 + 1)
+end
+verifyEqual(testCase, nnz(resampled{1}(:, last_1+1:end)), 0)
+verifyEqual(testCase, nnz(resampled{2}(:, 1:first_2-1)), 0)
+
+% Even a nonzero padding value cannot leak into the exported interval.
+resampled{1}(:, last_1+1:end) = 99;
+resampled{2}(:, 1:first_2-1) = 99;
+[aligned, mask] = concatenate_eeg_segments( ...
+    resampled, segments, edf, names, ranges);
+expected_mask = false(1, 123 * 256);
+expected_mask(256 + (1:last_1)) = true;
+expected_mask(62 * 256 + (first_2:(60 * 256 + 1))) = true;
+verifyEqual(testCase, mask, expected_mask)
+verifyEqual(testCase, nnz(aligned(:, ~mask)), 0)
+verifyEqual(testCase, aligned(:, mask), ...
+    [resampled{1}(:, 1:last_1), resampled{2}(:, first_2:end)])
+end
+
+function testFractionalOffsetComposesWithTriggerDrift(testCase)
+% A nonintegral HD clock rate prevents accidentally using nominal 500 Hz.
+[segments, edf, data] = fixture(1, 240, 128);
+segments.eeg_end_sample = segments.eeg_end_sample + 3;
+timing = struct('offset_sec', 0.1863, 'drift_sec_per_sec', -0.000123);
+hd_time = (0:120003) * 240 / 120003;
+clinical_time = (hd_time - timing.offset_sec) / ...
+    (1 + timing.drift_sec_per_sec);
+data{1} = sin(2 * pi * 10 * clinical_time);
+[resampled, ~, ranges] = resample_eeg_segments( ...
+    data, segments, edf, {'Fp1'}, false, timing);
+time = (0:240*256) / 256;
+interior = time >= 80 & time < 160;
+verifyEqual(testCase, resampled{1}(interior), ...
+    sin(2 * pi * 10 * time(interior)), 'AbsTol', 5e-4)
+verifyEqual(testCase, ranges, [1 floor((240 - 0.1863) * 256 / ...
+    (1 - 0.000123)) + 1])
+end
+
+function testShiftedGridDoesNotPinEndpoints(testCase)
+[segments, edf, data] = fixture(2, 4, 128);
+timing = struct('offset_sec', {0.25, -0.25}, ...
+    'drift_sec_per_sec', {0, 0});
+data{1}(126) = 1;
+data{2}(end - 125) = 1;
+[resampled, ~, ranges] = resample_eeg_segments( ...
+    data, segments, edf, {'Fp1'}, false, timing);
+verifyEqual(testCase, ranges, [1 961; 65 1025])
+[~, first_peak] = max(resampled{1});
+[~, last_peak] = max(resampled{2});
+verifyEqual(testCase, first_peak, 1)
+verifyEqual(testCase, last_peak, 1025)
+end
+
+function testInvalidOrUnsupportedMapsAreRejected(testCase)
+[segments, edf, data] = fixture(1, 4, 64);
+apply = @(t) resample_eeg_segments(data, segments, edf, {'C3'}, false, t);
+timing = struct('offset_sec', 0, 'drift_sec_per_sec', 0);
+verifyError(testCase, @() apply([timing timing]), ...
+    'resample_eeg_segments:InvalidTiming')
+timing.offset_sec = NaN;
+verifyError(testCase, @() apply(timing), ...
+    'resample_eeg_segments:InvalidTiming')
+timing.offset_sec = 0;
+timing.drift_sec_per_sec = -1;
+verifyError(testCase, @() apply(timing), ...
+    'resample_eeg_segments:InvalidTiming')
+timing.offset_sec = -4.1;
+timing.drift_sec_per_sec = 0;
+verifyError(testCase, @() apply(timing), ...
+    'resample_eeg_segments:InsufficientOverlap')
+end
+
+function testInvalidMaskRangesAreRejected(testCase)
+[segments, edf] = fixture(1, 4, 64);
+place = @(r) concatenate_eeg_segments( ...
+    {ones(1, 1025)}, segments, edf, {'C3'}, r);
+for bad = {[0 5], [3.5 5], [3 2], [3 1026], [1 3; 1 3], [NaN 3]}
+    verifyError(testCase, @() place(bad{1}), ...
+        'concatenate_eeg_segments:InvalidSampleRange')
+end
+end
+
+function [segments, edf, data] = fixture(count, duration_sec, trigger_Fs)
+% One second before, between and after all segments.
+starts = 1 + (0:count-1)' * (duration_sec + 1);
+eeg_start_sample = starts * 500 + 1;
+eeg_end_sample = eeg_start_sample + duration_sec * 500;
+edf_start_sample = starts * trigger_Fs + 1;
+edf_end_sample = edf_start_sample + duration_sec * trigger_Fs;
+segments = table(eeg_start_sample, eeg_end_sample, ...
+    edf_start_sample, edf_end_sample);
+edf.Fs = 256;
+edf.trigger_Fs = trigger_Fs;
+edf.DC_trace = zeros((starts(end) + duration_sec + 1) * trigger_Fs, 1);
+data = repmat({zeros(1, duration_sec * 500 + 1)}, count, 1);
+end
