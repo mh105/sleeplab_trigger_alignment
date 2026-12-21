@@ -1,4 +1,4 @@
-function windows = measure_physiology_lags(segment, eeg_input, edf_input, ...
+function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
     header, signal_headers, signals, overrides, resampled)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
 % Each measurement uses a 60 s window, with 3 s of same-segment padding
@@ -6,9 +6,11 @@ function windows = measure_physiology_lags(segment, eeg_input, edf_input, ...
 % This is a measurement pass only. No resampled signal enters the output EDF.
 % For delivery checks, RESAMPLED supplies the actual Step 6 data, labels
 % and valid_range. The raw EEG and overrides are then unused.
+% CHANNEL_QUALITY gives one status per input, pair and window before
+% differencing. An "ok" input can still belong to a rejected comparison.
 
 edf_labels = {'E1','M2','E2','ECG II'};
-edf_idx = unique_indices({signal_headers.signal_labels}, edf_labels);
+[edf_idx, edf_status] = unique_indices({signal_headers.signal_labels}, edf_labels);
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
 start_sec = (segment.edf_start_sample - 1) / edf_input.trigger_Fs;
 fs = edf_input.Fs;
@@ -16,15 +18,16 @@ if nargin < 8
     mapping = get_hd_eeg_channel_mapping(overrides);
     [~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
     labels = [mapping(rows,2).', {'Lm','Rm'}];
-    idx = unique_indices({eeg_input.EEG.chanlocs.labels}, labels);
-    hd_pairs = {idx([1 2]), idx([1 3]), idx([4 5])};
+    [hd_idx, hd_status] = unique_indices({eeg_input.EEG.chanlocs.labels}, labels);
+    hd_pairs = {[1 2], [1 3], [4 5]};
     data = eeg_input.EEG.data;
     first = segment.eeg_start_sample;
     hd_rate = (segment.eeg_end_sample - first) / duration;
     bounds = [first segment.eeg_end_sample];
 else
-    idx = unique_indices(resampled.labels,{'VEOGL','M2','Fp2','Lm-Rm'});
-    hd_pairs = {idx([1 2]), idx([1 3]), idx(4)};
+    labels = {'VEOGL','M2','Fp2','Lm-Rm'};
+    [hd_idx, hd_status] = unique_indices(resampled.labels,labels);
+    hd_pairs = {[1 2], [1 3], 4};
     data = resampled.data;
     first = 1;
     hd_rate = fs;
@@ -42,34 +45,59 @@ windows = table(repelem(centers,3,1), repmat(pairs(:),n,1), ...
     nan(n*3,1), nan(n*3,1), nan(n*3,1), nan(n*3,1), ...
     repmat("unavailable",n*3,1), 'VariableNames', ...
     {'time_sec','pair','delay_sec','peak_r','competitor','nearby_peak','status'});
-if n == 0
-    return
+rates = nan(size(edf_idx));
+for c = find(edf_idx ~= 0)
+    k = edf_idx(c);
+    rates(c) = signal_headers(k).samples_in_record / header.data_record_duration;
+    expected = numel(edf_input.DC_trace) * rates(c) / edf_input.trigger_Fs;
+    if ~isfinite(rates(c)) || rates(c) < fs || mod(rates(c),fs) ~= 0
+        edf_status(c) = "invalid rate";
+    elseif ~strcmp(strtrim(signal_headers(k).physical_dimension),'uV')
+        edf_status(c) = "invalid units";
+    elseif k > numel(signals) || numel(signals{k}) ~= expected
+        edf_status(c) = "length mismatch";
+    end
 end
 
+quality = cell(3,1);
 for p = 1:3
-    h = hd_pairs{p};
+    h = hd_idx(hd_pairs{p});
     e = edf_idx(edf_pairs{p});
-    if any(h == 0) || any(e == 0) || (numel(h)==2 && h(1)==h(2))
-        continue
+    hs = hd_status(hd_pairs{p});
+    es = edf_status(edf_pairs{p});
+    if numel(h) == 2 && h(1) ~= 0 && h(1) == h(2)
+        hs(:) = "same source";
     end
-    rates = [signal_headers(e).samples_in_record] / header.data_record_duration;
-    rate = rates(1);
-    expected = numel(edf_input.DC_trace) * rate / edf_input.trigger_Fs;
-    if ~all(rates == rate) || rate < fs || mod(rate,fs) ~= 0 || ...
-            ~all(strcmp(strtrim({signal_headers(e).physical_dimension}),'uV')) || ...
-            any(cellfun(@numel,signals(e)) ~= expected)
+    rate = rates(edf_pairs{p}(1));
+    if all(es == "ok") && any(rates(edf_pairs{p}) ~= rate)
+        es(:) = "rate mismatch";
+    end
+    status = [hs es].';
+    available = all(status == "ok");
+    if ~available
+        status(status == "ok") = "not checked";
+    end
+    channels = string([labels(hd_pairs{p}), edf_labels(edf_pairs{p})]).';
+    systems = [repmat("HD",numel(h),1); repmat("EDF",numel(e),1)];
+    count = numel(channels);
+    quality{p} = table(repelem(centers,count,1), repmat(pairs(p),n*count,1), ...
+        repmat(systems,n,1), repmat(channels,n,1), repmat(status,n,1), ...
+        'VariableNames',{'time_sec','pair','system','channel','status'});
+    if n == 0 || ~available
         continue
     end
     [hsos,hgain] = band_filter(low(p),hd_rate);
     [esos,egain] = band_filter(low(p),rate);
     for w = 1:n
         row = 3*(w-1)+p;
+        inputs = (w-1)*count + (1:count);
         t = centers(w);
         % All indices below are zero-based until the actual array lookup.
         k0 = ceil((t-33)*hd_rate);
         k1 = floor((t+33)*hd_rate);
         if first+k0 < bounds(1) || first+k1 > bounds(2)
             windows.status(row) = "edge";
+            quality{p}.status(inputs) = "edge";
             continue
         end
         hd = double(data(h,first+(k0:k1)));
@@ -78,9 +106,10 @@ for p = 1:3
         for c = 1:numel(e)
             clinical(c,:) = double(signals{e(c)}(idx));
         end
-        if unusable(hd) || unusable(clinical) || ...
-                clipped(clinical,signal_headers(e)) || ...
-                (p < 3 && any(mean(abs(clinical) >= 1000,2) > 0.02))
+        % Screen every input even when a different one has already failed.
+        status = [signal_status(hd); signal_status(clinical,signal_headers(e),p < 3)];
+        if any(status ~= "ok")
+            quality{p}.status(inputs) = status;
             windows.status(row) = "bad signal";
             continue
         end
@@ -136,13 +165,19 @@ for p = 1:3
         end
     end
 end
+channel_quality = vertcat(quality{:});
 end
 
-function indices = unique_indices(labels, requested)
+function [indices, status] = unique_indices(labels, requested)
 indices = zeros(size(requested));
+status = repmat("ok",size(requested));
 for i = 1:numel(requested)
     idx = find(strcmp(labels,requested{i}));
-    if isscalar(idx)
+    if isempty(idx)
+        status(i) = "missing";
+    elseif ~isscalar(idx)
+        status(i) = "duplicate";
+    else
         indices(i) = idx;
     end
 end
@@ -153,16 +188,21 @@ function [sos,g] = band_filter(low,rate)
 [sos,g] = zp2sos(z,p,k);
 end
 
-function bad = unusable(x)
+function status = signal_status(x,headers,check_voltage)
 % Large DC bias on HD electrodes alone does not indicate clipping.
-bad = any(~isfinite(x),'all') || any(mean(diff(x,1,2)==0,2) > 0.2);
+% Report the most specific failure for each channel separately.
+status = repmat("ok",size(x,1),1);
+if nargin > 1
+    if check_voltage
+        status(mean(abs(x) >= 1000,2) > 0.02) = "high voltage";
+    end
+    lo = [headers.physical_min].';
+    hi = [headers.physical_max].';
+    step = (hi-lo) ./ ([headers.digital_max].'-[headers.digital_min].');
+    status(any(x <= lo+1.1*step | x >= hi-1.1*step,2)) = "clipped";
 end
-
-function bad = clipped(x,headers)
-lo = [headers.physical_min].';
-hi = [headers.physical_max].';
-step = (hi-lo) ./ ([headers.digital_max].'-[headers.digital_min].');
-bad = any(x <= lo+1.1*step | x >= hi-1.1*step,'all');
+status(mean(diff(x,1,2)==0,2) > 0.2) = "flat";
+status(any(~isfinite(x),2)) = "nonfinite";
 end
 
 function x = normalize_window(x)

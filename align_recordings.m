@@ -146,12 +146,17 @@ if physiology_mode ~= "off"
     channel_mapping = get_hd_eeg_channel_mapping(channel_overrides);
     for s = 1:height(matched_segments)
         segment = matched_segments(s,:);
-        measurements{s} = measure_physiology_lags(segment, eeg_input, edf_input, ...
+        [measurements{s}, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
             header_all, signalHeader_all, signalCell_all, channel_overrides);
         report_base{s} = fullfile(clinical_directory, sprintf( ...
             '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
         writetable(measurements{s},[report_base{s} '.csv'])
+        writetable(channel_quality,[report_base{s} '_channels.csv'])
         fprintf('Segment %d physiology measurements saved to %s.csv\n',s,report_base{s})
+        if ~isempty(channel_quality)
+            fprintf('Segment %d channel checks before cross-correlation (window counts)\n',s)
+            disp(groupcounts(channel_quality,{'pair','system','channel','status'}),false)
+        end
         timing = [];
         rejection = '';
         try
@@ -168,7 +173,7 @@ if physiology_mode ~= "off"
         end
         assessment{s} = timing;
         save([report_base{s} '.mat'],'segment','timing','rejection', ...
-            'channel_mapping','trigger_Fs','edf_Fs','physiology_mode')
+            'channel_mapping','channel_quality','trigger_Fs','edf_Fs','physiology_mode')
         h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec,s);
         timing_figures{s} = save_and_track_alignment_figure(h, ...
             clinical_directory,subject_code,4,sprintf('4_seg%02d_physiology',s));

@@ -11,8 +11,9 @@ end
 
 function testTooShortToMeasureRejectsSegment(testCase)
 args = make_fixture(64, 45, 0, 0);
-w = measure_physiology_lags(args{:});
+[w, quality] = measure_physiology_lags(args{:});
 verifyEmpty(testCase, w)
+verifySize(testCase, quality, [0 5])
 verifyError(testCase,@()fit_physiology_alignment(w,45,3), ...
     'fit_physiology_alignment:InsufficientCoverage')
 end
@@ -57,10 +58,12 @@ verifyEqual(testCase,labels,{'VEOGL','M2','Fp2','Lm-Rm'})
 aligned.data = data{1};
 aligned.labels = labels;
 aligned.valid_range = range;
-after = measure_physiology_lags(args{:},aligned);
+[after, quality] = measure_physiology_lags(args{:},aligned);
 delivery = verify_physiology_alignment(before,after,fit,duration,1);
 verifyLessThan(testCase,delivery.p95_abs_sec,0.001)
 verifyGreaterThan(testCase,nnz(after.status=="edge"),0)
+heart = quality.channel == "Lm-Rm";
+verifyEqual(testCase, quality.status(heart)=="edge",after.status(after.pair=="ECG")=="edge")
 % A delivery error must be caught even if the pre-resampling fit was good.
 aligned.data(end,:) = circshift(aligned.data(end,:),32);
 wrong = measure_physiology_lags(args{:},aligned);
@@ -78,9 +81,13 @@ w = measure_physiology_lags(args{:});
 verifyTrue(testCase, all(w.status == "accepted"))
 % A faulty M2 is below its rail, but exceeds the local voltage threshold.
 args{6}{2} = args{6}{2} + 1100;
-w = measure_physiology_lags(args{:});
+[w, quality] = measure_physiology_lags(args{:});
 verifyEqual(testCase, w.status, ["bad signal"; "accepted"; "accepted"])
 verifyEqual(testCase, w.delay_sec(2:3), [0.14; 0.14], 'AbsTol', 0.001)
+verifyEqual(testCase, quality.channel(quality.system=="HD"), ...
+    ["ALT";"RD5";"ALT";"R2";"Lm";"Rm"])
+verifyEqual(testCase, quality.status(quality.channel=="M2"), "high voltage")
+verifyTrue(testCase, all(quality.status(quality.channel~="M2")=="ok"))
 end
 
 function testFlatInputAndFlatDifference(testCase)
@@ -96,8 +103,47 @@ args = make_fixture(64, 126, -0.1, 0);
 args{6}{1}(25*256+1) = args{5}(1).physical_min;
 % A near-rail sample on the skipped phase of 512 Hz ECG.
 args{6}{4}(25*512+2) = args{5}(4).physical_max - 11720/65535;
-w = measure_physiology_lags(args{:});
+[w, quality] = measure_physiology_lags(args{:});
 verifyEqual(testCase, w.status, [repmat("bad signal",3,1); repmat("accepted",3,1)])
+verifySize(testCase,quality,[22 5])
+bad = quality(quality.status~="ok",:);
+verifyEqual(testCase,bad.channel, ["E1";"E1";"ECG II"])
+verifyEqual(testCase,bad.pair, ["EOG_M2";"EOG_bipolar";"ECG"])
+verifyEqual(testCase,bad.status,repmat("clipped",3,1))
+verifyEqual(testCase,bad.time_sec,repmat(33,3,1))
+end
+
+function testReportAllOffendingInputsBeforeCorrelation(testCase)
+args = make_fixture(64,66,0,0);
+args{2}.EEG.data(1,5000) = NaN;
+args{2}.EEG.data(2,:) = 0;
+args{6}{1}(5000) = args{5}(1).physical_max;
+args{6}{2} = args{6}{2} + 1100;
+[w, quality] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status,["bad signal";"bad signal";"accepted"])
+verifyTrue(testCase,all(isnan(w.peak_r(1:2))))
+m2 = quality(quality.pair=="EOG_M2",:);
+verifyEqual(testCase,m2.system,["HD";"HD";"EDF";"EDF"])
+verifyEqual(testCase,m2.channel,["VEOGL";"RD6";"E1";"M2"])
+verifyEqual(testCase,m2.status,["nonfinite";"flat";"clipped";"high voltage"])
+end
+
+function testReportInvalidMetadataAndRateMismatch(testCase)
+args = make_fixture(64,66,0,0);
+args{5}(2).physical_dimension = 'mV';
+args{5}(3).samples_in_record = 256;
+args{6}{4}(end) = [];
+[w, quality] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status,repmat("unavailable",3,1))
+verifyEqual(testCase,quality.status(quality.channel=="M2"),"invalid units")
+verifyEqual(testCase,quality.status(quality.channel=="E2"),"invalid rate")
+verifyEqual(testCase,quality.status(quality.channel=="ECG II"),"length mismatch")
+verifyTrue(testCase,all(quality.status(quality.system=="HD")=="not checked"))
+args{5}(3).samples_in_record = 1024;
+args{6}{3} = repelem(args{6}{3},2);
+[~, quality] = measure_physiology_lags(args{:});
+edf = quality.system=="EDF" & quality.pair=="EOG_bipolar";
+verifyEqual(testCase,quality.status(edf),repmat("rate mismatch",2,1))
 end
 
 function testAmbiguousPeriodicECG(testCase)
@@ -125,13 +171,19 @@ end
 function testMissingOrAmbiguousOptionalChannels(testCase)
 args = make_fixture(64, 66, 0.25, 0);
 args{2}.EEG.chanlocs(4).labels = 'unused';
-w = measure_physiology_lags(args{:});
+[w, quality] = measure_physiology_lags(args{:});
 verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
+verifyEqual(testCase,quality.status(quality.channel=="Lm"),"missing")
 args{2}.EEG.chanlocs(4).labels = 'Lm';
 args{5}(end+1) = args{5}(end);
 args{6}{end+1} = args{6}{end};
-w = measure_physiology_lags(args{:});
+[w, quality] = measure_physiology_lags(args{:});
 verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
+verifyEqual(testCase,quality.status(quality.channel=="ECG II"),"duplicate")
+args{7} = {'M2','VEOGL'};
+[w, quality] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(1),"unavailable")
+verifyEqual(testCase,nnz(quality.status=="same source"),2)
 end
 
 function args = make_fixture(trigger_rate, duration, delay, drift)
