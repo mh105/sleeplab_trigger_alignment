@@ -26,12 +26,32 @@ verifyEqual(testCase, ecg.YData, [1 -2], 'AbsTol', 1e-10)
 coverage = findall(h, 'Tag', 'physiology_coverage');
 verifyEqual(testCase, coverage.XLim, [0 2])
 verifyTrue(testCase, contains(string(coverage.YTickLabel(1,:)), '1/2'))
+verifyEmpty(testCase, findall(h, 'Tag', 'trigger_residual'))
+end
+
+function testResidualsUseSignedMillisecondsAndSharedTimeAxis(testCase)
+timing = struct('reference', "ECG", 'offset_sec', -0.30, ...
+    'drift_sec_per_sec', 0.036/7200);
+triggers = table([0;900;7200], [-0.005;0.002;0.003], ...
+    'VariableNames', {'time_sec','residual_sec'});
+h = plot_physiology_alignment(example_windows(), timing, 7200, 1, triggers);
+testCase.addTeardown(@delete, h)
+trigger = findall(h, 'Tag', 'trigger_residual');
+pulses = findall(trigger, 'Type', 'line');
+verifyEqual(testCase, pulses.XData, [0 0.25 2])
+verifyEqual(testCase, pulses.YData, [-5 2 3], 'AbsTol', 1e-10)
+residual = findall(h, 'Tag', 'physiology_residual');
+verifyEqual(testCase, residual.XLim, trigger.XLim)
+xlim(trigger, [0.1 1])
+verifyEqual(testCase, residual.XLim, [0.1 1])
 end
 
 function testRejectedSegmentShowsEvidenceWithoutFit(testCase)
-h = plot_physiology_alignment(example_windows(), [], 7200, 1);
+triggers = table([0;7200], [0;0], 'VariableNames', {'time_sec','residual_sec'});
+h = plot_physiology_alignment(example_windows(), [], 7200, 1, triggers);
 testCase.addTeardown(@delete, h)
 verifyEmpty(testCase, findall(h, 'Tag', 'physiology_residual'))
+verifyNotEmpty(testCase, findall(h, 'Tag', 'trigger_residual'))
 verifyEmpty(testCase, findall(h, 'DisplayName', 'Selected fit'))
 delay = findall(h, 'Tag', 'physiology_delay');
 verifyEqual(testCase, delay.XLim, [0 2])
@@ -43,14 +63,22 @@ end
 function testShortSegmentOrAllWindowsRejected(testCase)
 windows = example_windows();
 windows.status(:) = "weak";
+triggers = table();
 for duration_sec = [7200 45]
     if duration_sec < 60
         windows = windows([],:);
+        triggers = table([0;45], [0;0], 'VariableNames', {'time_sec','residual_sec'});
     end
-    h = plot_physiology_alignment(windows, [], duration_sec, 3);
+    h = plot_physiology_alignment(windows, [], duration_sec, 3, triggers);
     testCase.addTeardown(@delete, h)
     delay = findall(h, 'Tag', 'physiology_delay');
     verifyEmpty(testCase, findall(h, 'Type', 'legend'))
+    trigger = findall(h, 'Tag', 'trigger_residual');
+    if isempty(triggers)
+        verifyEmpty(testCase, trigger)
+    else
+        verifyEqual(testCase, trigger.XLim, [0 0.75])
+    end
     message = findobj(delay, 'Type', 'text');
     verifyTrue(testCase, contains(string(message.String), 'window'))
 end

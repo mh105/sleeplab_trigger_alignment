@@ -131,7 +131,8 @@ figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, 
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 4, '2_trigger_alignment');
 
 % 4.3) extract continuous matched-up segments based on matched-up trigger intervals
-[matched_segments, sanity_figure_handle] = extract_segments(trigger_match_result, eeg_input, edf_input, true);
+[matched_segments, sanity_figure_handle, segment_residuals] = ...
+    extract_segments(trigger_match_result, eeg_input, edf_input, true);
 figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, clinical_directory, subject_code, 4, '3_clock_drift');
 
 % 4.4-4.5) Preserve all original trigger bounds and measure timing before
@@ -146,12 +147,14 @@ if physiology_mode ~= "off"
     channel_mapping = get_hd_eeg_channel_mapping(channel_overrides);
     for s = 1:height(matched_segments)
         segment = matched_segments(s,:);
+        trigger_residuals = segment_residuals{s};
         [measurements{s}, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
             header_all, signalHeader_all, signalCell_all, channel_overrides);
         report_base{s} = fullfile(clinical_directory, sprintf( ...
             '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
         writetable(measurements{s},[report_base{s} '.csv'])
         writetable(channel_quality,[report_base{s} '_channels.csv'])
+        writetable(trigger_residuals,[report_base{s} '_triggers.csv'])
         fprintf('Segment %d physiology measurements saved to %s.csv\n',s,report_base{s})
         if ~isempty(channel_quality)
             fprintf('Segment %d channel checks before cross-correlation (window counts)\n',s)
@@ -172,9 +175,10 @@ if physiology_mode ~= "off"
             end
         end
         assessment{s} = timing;
-        save([report_base{s} '.mat'],'segment','timing','rejection', ...
+        save([report_base{s} '.mat'],'segment','timing','rejection','trigger_residuals', ...
             'channel_mapping','channel_quality','trigger_Fs','edf_Fs','physiology_mode')
-        h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec,s);
+        h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec, ...
+            s,trigger_residuals);
         timing_figures{s} = save_and_track_alignment_figure(h, ...
             clinical_directory,subject_code,4,sprintf('4_seg%02d_physiology',s));
     end

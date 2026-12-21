@@ -1,8 +1,12 @@
-function h = plot_physiology_alignment(windows, timing, duration_sec, segment_i)
+function h = plot_physiology_alignment(windows, timing, duration_sec, ...
+    segment_i, trigger_residuals)
 %PLOT_PHYSIOLOGY_ALIGNMENT Show timing evidence for one trigger segment.
 %   TIMING is the result of fit_physiology_alignment, or [] on rejection.
 %   Rejected windows appear only in the coverage plot. Their candidate lags
 %   can be arbitrarily far from the measurements used for alignment.
+%   Optional TRIGGER_RESIDUALS contains the observed EDF pulse times
+%   relative to the first matched pulse (time_sec) and measured minus
+%   fitted EDF time (residual_sec). Show these even if physiology fails.
 
 pairs = ["EOG_M2", "EOG_bipolar", "ECG"];
 names = ["EOG (E1 - M2)", "EOG (E1 - E2)", "ECG II"];
@@ -17,18 +21,19 @@ else
 end
 span = [0 duration_sec] / unit;
 has_fit = ~isempty(timing);
+has_triggers = nargin >= 5 && ~isempty(trigger_residuals);
 h = figure('Color', 'w');
-layout = tiledlayout(h, 3 + 2*has_fit, 1, 'TileSpacing', 'compact', ...
+layout = tiledlayout(h, 3 + 2*has_fit + 2*has_triggers, 1, 'TileSpacing', 'compact', ...
     'Padding', 'compact');
 delay = nexttile(layout, [2 1]);
 hold(delay, 'on')
 ylabel(delay, 'HD delay (ms)')
-title(delay, 'After trigger alignment, positive delay means HD appears late')
+title(delay, 'HD time after trigger alignment minus clinical EDF time   |   Positive means HD appears late')
 if has_fit
     residual = nexttile(layout, [2 1]);
     hold(residual, 'on')
     yline(residual, 0, '-', 'Color', ink)
-    title(residual, 'Measured delay minus the selected fit')
+    title(residual, 'Physiology residual   |   Measured HD delay minus the selected fit')
     ylabel(residual, 'Residual (ms)')
     summary = sprintf('Segment %d   |   %s fit   |   Start %+.2f ms   |   Change %+.2f ms', ...
         segment_i, names(pairs == timing.reference), 1000*timing.offset_sec, ...
@@ -39,6 +44,18 @@ else
     panels = delay;
 end
 title(layout, summary, 'FontSize', 16, 'Color', ink)
+
+if has_triggers
+    trigger = nexttile(layout, [2 1]);
+    plot(trigger, trigger_residuals.time_sec/unit, ...
+        1000*trigger_residuals.residual_sec, '.', ...
+        'Color', [0.42 0.30 0.64], 'MarkerSize', 9)
+    yline(trigger, 0, '-', 'Color', ink)
+    title(trigger, 'Trigger residual   |   Observed EDF pulse time minus fitted EDF pulse time')
+    ylabel(trigger, 'Residual (ms)')
+    set(trigger, 'Tag', 'trigger_residual')
+    panels = [panels trigger];
+end
 
 coverage = nexttile(layout);
 hold(coverage, 'on')
