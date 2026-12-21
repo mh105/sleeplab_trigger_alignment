@@ -30,6 +30,39 @@ verifyError(testCase,@() verify_physiology_alignment(before,after(2:end,:),fit,6
     'verify_physiology_alignment:WindowMismatch')
 end
 
+function testDeliveryChecksBothEndsOfFittedInterval(testCase)
+for start = [0 7500]
+    [before,after] = measurements();
+    before = before(2:99,:);
+    after = after(2:99,:);
+    range = start + [0 6000];
+    before.time_sec = before.time_sec + start;
+    after.time_sec = after.time_sec + start;
+    fit = fit_physiology_alignment(before,32400,1,range);
+    delivery = verify_physiology_alignment(before,after,fit,32400,1,range);
+    verifyEqual(testCase,delivery.matched,98)
+    verifyEqual(testCase,delivery.p95_abs_sec,0.002)
+    % Losing 19/98 windows still clears 80 percent, but loses one endpoint.
+    for lost = {1:19,80:98}
+        partial = after;
+        partial.status(lost{1}) = "weak";
+        verifyError(testCase,@()verify_physiology_alignment(before,partial,fit,32400,1,range), ...
+            'verify_physiology_alignment:InsufficientEvidence')
+    end
+end
+end
+
+function testDeliveryCannotChangeRangeOrIncludeExcludedWindows(testCase)
+[before,after,fit] = measurements();
+fit.usable_sec = [1200 4800];
+verifyError(testCase,@()verify_physiology_alignment(before,after,fit,6000,1), ...
+    'verify_physiology_alignment:RangeMismatch')
+verifyError(testCase,@()verify_physiology_alignment(before,after,fit,6000,1,fit.usable_sec), ...
+    'verify_physiology_alignment:WindowOutsideRange')
+verifyError(testCase,@()verify_physiology_alignment(before,after,fit,6000,1,[0 9000]), ...
+    'verify_physiology_alignment:InvalidRange')
+end
+
 function [before,after,fit] = measurements()
 time_sec = (30:60:5999)';
 pair = repmat("EOG_M2",100,1);

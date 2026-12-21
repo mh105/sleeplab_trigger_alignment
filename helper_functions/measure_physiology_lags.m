@@ -1,5 +1,5 @@
 function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
-    header, signal_headers, signals, overrides, resampled)
+    header, signal_headers, signals, overrides, resampled, usable_sec)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
 % Each measurement uses a 60 s window, with 3 s of same-segment padding
 % on both sides for the filters. Positive delays mean HD appears late.
@@ -8,13 +8,15 @@ function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input
 % and valid_range. The raw EEG and overrides are then unused.
 % CHANNEL_QUALITY gives one status per input, pair and window before
 % differencing. An "ok" input can still belong to a rejected comparison.
+% USABLE_SEC restricts both passes to complete padded windows. Keep the
+% original trigger clock and window centers for a shortened interval.
 
 edf_labels = {'E1','M2','E2','ECG II'};
 [edf_idx, edf_status] = unique_indices({signal_headers.signal_labels}, edf_labels);
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
 start_sec = (segment.edf_start_sample - 1) / edf_input.trigger_Fs;
 fs = edf_input.Fs;
-if nargin < 8
+if nargin < 8 || isempty(resampled)
     mapping = get_hd_eeg_channel_mapping(overrides);
     [~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
     labels = [mapping(rows,2).', {'Lm','Rm'}];
@@ -38,6 +40,10 @@ end
 n = max(0, floor((duration - 6) / 60));
 % Spread the spare seconds evenly before and after the measurement windows.
 centers = round(((duration - n*60)/2 + (0:n-1)'*60 + 30)*fs) / fs;
+if nargin >= 9
+    centers = centers(centers-33 >= usable_sec(1) & centers+33 <= usable_sec(2));
+    n = numel(centers);
+end
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
 edf_pairs = {[1 2], [1 3], 4};
 low = [4 4 5];

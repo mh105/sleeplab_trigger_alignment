@@ -1,18 +1,20 @@
-function timing = fit_physiology_alignment(windows, duration_sec, segment_i)
+function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec)
 %FIT_PHYSIOLOGY_ALIGNMENT Validate a single trigger segment independently.
-% Delay = offset_sec + drift_sec_per_sec * clinical elapsed seconds.
+% USABLE_SEC defaults to [0 duration_sec]. Supply windows from the usable
+% interval with times still relative to the first matched trigger.
+% Delay = offset_sec + drift_sec_per_sec * seconds from that trigger.
 % Fit each pair separately. Different channel biases must never become a
 % slope just because the available channels change during the night.
-% Rows of pair_models_sec correspond to pair_names. Its columns are the
-% offset and total change over this segment, both in seconds.
+% Rows of pair_models_sec correspond to pair_names. Its columns are delay
+% at usable_sec(1) and total change over the usable interval, in seconds.
 %
 % The following limits are provisional timing tolerances for this pipeline.
 % Stability under block deletion is a diagnostic, not a confidence interval.
 limits.min_windows = 20;
 limits.min_bins = 8;            % out of 10, including both ends
 limits.min_per_bin = 2;
-limits.max_gap = 0.20;          % fraction of segment
-limits.stability = 0.010;       % seconds at either endpoint or across segment
+limits.max_gap = 0.20;          % fraction of usable interval
+limits.stability = 0.010;       % seconds at either endpoint or across interval
 limits.negligible = 0.005;      % maximum change for an offset-only fit
 limits.prediction = 0.015;      % 95th percentile held-out error, seconds
 limits.agreement = 0.015;       % disagreement in seconds
@@ -27,11 +29,24 @@ bin_counts = zeros(3,1);
 assert(isscalar(duration_sec) && isfinite(duration_sec) && duration_sec > 0, ...
     'fit_physiology_alignment:InvalidDuration', ...
     'Segment %d has invalid duration.',segment_i)
-fprintf('\nPhysiology timing for segment %d (%.2f minutes)\n',segment_i,duration_sec/60)
+if nargin < 4
+    usable_sec = [0 duration_sec];
+end
+assert(isnumeric(usable_sec) && isreal(usable_sec) && isequal(size(usable_sec),[1 2]) && ...
+    0 <= usable_sec(1) && usable_sec(1) < usable_sec(2) && usable_sec(2) <= duration_sec, ...
+    'fit_physiology_alignment:InvalidRange', ...
+    'Segment %d requires increasing usable limits within its duration.',segment_i)
+usable_sec = double(usable_sec);
+assert(all(windows.time_sec >= usable_sec(1) & windows.time_sec <= usable_sec(2)), ...
+    'fit_physiology_alignment:WindowOutsideRange', ...
+    'Segment %d includes windows outside the usable interval.',segment_i)
+usable_duration = diff(usable_sec);
+fprintf('\nPhysiology timing for segment %d (usable %.2f to %.2f of %.2f minutes)\n', ...
+    segment_i,usable_sec(1)/60,usable_sec(2)/60,duration_sec/60)
 for p = 1:numel(pairs)
     subset = windows(good & windows.pair == pairs(p),:);
     counts(p) = height(subset);
-    t = subset.time_sec/duration_sec;
+    t = (subset.time_sec-usable_sec(1))/usable_duration;
     y = subset.delay_sec;
     bin = min(10,1+floor(10*t));
     populated = find(accumarray(bin,ones(size(bin)),[10 1]) >= limits.min_per_bin);
@@ -48,7 +63,7 @@ for p = 1:numel(pairs)
             'Segment %d has inconsistent %s peak polarity.',segment_i,pairs(p))
     end
     [model(p,:),cv95(p)] = validate_fit(t,y,bin,limits,segment_i,pairs(p));
-    fprintf(', offset %+.2f ms, change %+.2f ms, held-out p95 %.2f ms\n', ...
+    fprintf(', offset at usable start %+.2f ms, change %+.2f ms, held-out p95 %.2f ms\n', ...
         1000*model(p,1),1000*model(p,2),1000*cv95(p))
 end
 
@@ -60,12 +75,16 @@ if isempty(eligible)
     error('fit_physiology_alignment:InsufficientCoverage', ...
         ['Segment %d lacks well-distributed physiological evidence. ' ...
          'Accepted windows: EOG-M2 %d, bipolar EOG %d, ECG %d. ' ...
-         'Require at least %d windows and both ends of the segment.'], ...
+         'Require at least %d windows and both ends of the usable interval.'], ...
         segment_i,counts(1),counts(2),counts(3),limits.min_windows)
 end
 priority = [1 3 2];
 primary = priority(find(ismember(priority,eligible),1));
 line = model(primary,:);
+% The resampler uses seconds from the first trigger, including when the
+% fitted interval starts later. Keep that clock for residual checks too.
+drift = line(2)/usable_duration;
+offset = line(1) - drift*usable_sec(1);
 fits = model(eligible,:);
 ends = [fits(:,1),sum(fits,2)];
 if any(max(ends,[],1)-min(ends,[],1) > limits.agreement) || ...
@@ -79,7 +98,7 @@ end
 % even when this particular pair lacks the coverage for its own full fit.
 for p = 1:numel(pairs)
     part = sortrows(windows(good & windows.pair == pairs(p),:),'time_sec');
-    residual = part.delay_sec - (line(1)+line(2)*part.time_sec/duration_sec);
+    residual = part.delay_sec - (offset+drift*part.time_sec);
     % An affine fit can turn a step into small residuals on opposite
     % sides of zero. Test the jump itself using adjacent groups of three
     % observations. Do not compare across long unobserved intervals.
@@ -103,11 +122,11 @@ for p = 1:numel(pairs)
             segment_i,pairs(p),pairs(primary))
     end
 end
-timing = struct('offset_sec',line(1),'drift_sec_per_sec',line(2)/duration_sec, ...
+timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usable_sec, ...
     'reference',pairs(primary),'support',pairs(eligible), ...
     'pair_names',pairs,'populated_bins',bin_counts, ...
     'accepted_counts',counts,'held_out_p95_sec',cv95,'pair_models_sec',model);
-fprintf('  Selected %s, advance %+.2f ms at start, drift %+.3f ppm\n', ...
+fprintf('  Selected %s, advance %+.2f ms at first trigger, drift %+.3f ppm\n', ...
     timing.reference,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
 if ~ismember(3,eligible) || isscalar(eligible)
     fprintf('  Segment %d has support from only one modality (%s).\n', ...

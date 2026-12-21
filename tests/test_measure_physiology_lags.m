@@ -83,6 +83,17 @@ verifyTrue(testCase, all(q.status(q.time_sec == 33) == "edge"))
 verifyEqual(testCase, w.delay_sec(4:6), repmat(0.35,3,1), 'AbsTol', 0.001)
 end
 
+function testUsableRangeKeepsFullClockAndRequiresFilterPadding(testCase)
+args = make_fixture(128,306,-0.24,16e-6,0.012,60e-6);
+full = measure_physiology_lags(args{:});
+% Centers at 93 and 213 are inside the range but their padding is not.
+[w, channels] = measure_physiology_lags(args{:},[],[61 245]);
+verifyEqual(testCase,w,full(full.time_sec==153,:))
+verifyEqual(testCase,channels.time_sec,repmat(153,11,1))
+partial = measure_physiology_lags(args{:},[],[60 246]);
+verifyEqual(testCase,partial,full(full.time_sec>=93 & full.time_sec<=213,:))
+end
+
 function testOverridesAndFaultyMastoid(testCase)
 args = make_fixture(64, 66, 0.14, 0);
 args{2}.EEG.chanlocs(1).labels = 'ALT';

@@ -33,7 +33,43 @@ fit = fit_physiology_alignment([eye;observations("ECG",-0.28,-0.02)],6000,2);
 verifyEqual(testCase,fit.reference,"ECG")
 end
 
-function testNeverExtrapolatesEarlyOrCombinesDisjointObservations(testCase)
+function testEarlyEvidenceNeedsExplicitShorterRange(testCase)
+w = observations("ECG",-0.285,0.023);
+w = w(2:99,:);
+verifyError(testCase,@()fit_physiology_alignment(w,32400,1), ...
+    'fit_physiology_alignment:InsufficientCoverage')
+fit = fit_physiology_alignment(w,32400,1,[0 6000]);
+verifyEqual(testCase,fit.usable_sec,[0 6000])
+verifyEqual(testCase,fit.populated_bins(3),10)
+verifyEqual(testCase,fit.offset_sec,-0.285,'AbsTol',1e-10)
+verifyEqual(testCase,fit.drift_sec_per_sec,0.023/6000,'AbsTol',1e-12)
+verifyError(testCase,@()fit_physiology_alignment(w(1:75,:),32400,1,[0 6000]), ...
+    'fit_physiology_alignment:InsufficientCoverage')
+end
+
+function testNonzeroUsableStartPreservesSegmentClock(testCase)
+w = observations("ECG",-0.285,0.023);
+w = w(2:99,:);
+range = [7500 13500];
+w.time_sec = w.time_sec + range(1);
+fit = fit_physiology_alignment(w,32400,1,range);
+verifyEqual(testCase,fit.pair_models_sec(3,:),[-0.285 0.023],'AbsTol',1e-10)
+verifyEqual(testCase,fit.offset_sec,-0.285-0.023*7500/6000,'AbsTol',1e-10)
+verifyEqual(testCase,fit.offset_sec+fit.drift_sec_per_sec*range, ...
+    [-0.285 -0.262],'AbsTol',1e-10)
+end
+
+function testInvalidUsableIntervalOrUnrestrictedWindows(testCase)
+w = observations("ECG",0.2,0.03);
+for bad = {[-1 6000],[1 1],[3000 1000],[0 6001],[0 NaN],[0;6000]}
+    verifyError(testCase,@()fit_physiology_alignment(w,6000,1,bad{1}), ...
+        'fit_physiology_alignment:InvalidRange')
+end
+verifyError(testCase,@()fit_physiology_alignment(w,6000,1,[0 5900]), ...
+    'fit_physiology_alignment:WindowOutsideRange')
+end
+
+function testRejectsIncompleteOrDisjointObservations(testCase)
 eye = observations("EOG_bipolar",0.20,0.01);
 ecg = observations("ECG",0.22,0.01);
 for w = {eye([],:),eye(1:12,:),eye(1:80,:), ...

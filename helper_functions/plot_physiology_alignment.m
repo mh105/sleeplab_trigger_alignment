@@ -1,5 +1,5 @@
 function h = plot_physiology_alignment(windows, timing, duration_sec, ...
-    segment_i, trigger_residuals)
+    segment_i, trigger_residuals, usable_sec)
 %PLOT_PHYSIOLOGY_ALIGNMENT Show timing evidence for one trigger segment.
 %   TIMING is the result of fit_physiology_alignment, or [] on rejection.
 %   Rejected windows appear only in the coverage plot. Their candidate lags
@@ -7,6 +7,11 @@ function h = plot_physiology_alignment(windows, timing, duration_sec, ...
 %   Optional TRIGGER_RESIDUALS contains the observed EDF pulse times
 %   relative to the first matched pulse (time_sec) and measured minus
 %   fitted EDF time (residual_sec). Show these even if physiology fails.
+%   USABLE_SEC limits the displayed fit without cropping trigger residuals.
+
+if nargin < 6
+    usable_sec = [0 duration_sec];
+end
 
 pairs = ["EOG_M2", "EOG_bipolar", "ECG"];
 names = ["EOG (E1 - M2)", "EOG (E1 - E2)", "ECG II"];
@@ -35,13 +40,18 @@ if has_fit
     yline(residual, 0, '-', 'Color', ink)
     title(residual, 'Physiology residual   |   Measured HD delay minus the selected fit')
     ylabel(residual, 'Residual (ms)')
+    endpoints = timing.offset_sec + timing.drift_sec_per_sec*usable_sec;
     summary = sprintf('Segment %d   |   %s fit   |   Start %+.2f ms   |   Change %+.2f ms', ...
-        segment_i, names(pairs == timing.reference), 1000*timing.offset_sec, ...
-        1000*timing.drift_sec_per_sec*duration_sec);
+        segment_i, names(pairs == timing.reference), 1000*endpoints(1), ...
+        1000*diff(endpoints));
     panels = [delay residual];
 else
     summary = sprintf('Segment %d   |   Physiological alignment rejected', segment_i);
     panels = delay;
+end
+restricted = ~isequal(usable_sec,[0 duration_sec]);
+if restricted
+    summary = [summary sprintf('   |   QC %.1f to %.1f min',usable_sec/60)];
 end
 title(layout, summary, 'FontSize', 16, 'Color', ink)
 
@@ -82,8 +92,7 @@ for p = 1:3
     counts(p) = sprintf('%s   %d/%d', names(p), nnz(good), height(rows));
 end
 if has_fit
-    endpoints = timing.offset_sec + timing.drift_sec_per_sec*[0 duration_sec];
-    plot(delay, span, 1000*endpoints, '--', 'Color', ink, ...
+    plot(delay, usable_sec/unit, 1000*endpoints, '--', 'Color', ink, ...
         'LineWidth', 1.8, 'DisplayName', 'Selected fit')
 end
 if isempty(windows) || ~any(windows.status == "accepted")
@@ -108,6 +117,14 @@ if has_fit
 end
 set(panels, 'YGrid', 'on', 'XTickLabel', [])
 panels = [panels coverage];
+if restricted
+    for edge = usable_sec(usable_sec > 0 & usable_sec < duration_sec)
+        for ax = panels
+            xline(ax,edge/unit,':','Color',[0.72 0.20 0.07], ...
+                'LineWidth',1.5,'HandleVisibility','off')
+        end
+    end
+end
 set(panels, 'XGrid', 'on', 'FontSize', 11, 'Box', 'off')
 linkaxes(panels, 'x')
 xlim(delay, span)

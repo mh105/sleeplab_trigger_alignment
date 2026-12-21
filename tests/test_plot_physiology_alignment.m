@@ -46,6 +46,20 @@ xlim(trigger, [0.1 1])
 verifyEqual(testCase, residual.XLim, [0.1 1])
 end
 
+function testShowOnlyFittedPortionAlongsideCompleteTriggerResiduals(testCase)
+timing = struct('reference',"ECG",'offset_sec',-0.30,'drift_sec_per_sec',0.036/7200);
+triggers = table([0;900;7200],[-0.005;0.002;0.003], ...
+    'VariableNames',{'time_sec','residual_sec'});
+windows = example_windows();
+h = plot_physiology_alignment(windows(1:3,:),timing,7200,1,triggers,[900 3600]);
+testCase.addTeardown(@delete,h)
+fit = findall(h,'Type','line','DisplayName','Selected fit');
+verifyEqual(testCase,fit.XData,[0.25 1])
+verifyEqual(testCase,fit.YData,[-295.5 -282],'AbsTol',1e-10)
+trigger = findall(h,'Tag','trigger_residual');
+verifyEqual(testCase,trigger.XLim,[0 2])
+end
+
 function testRejectedSegmentShowsEvidenceWithoutFit(testCase)
 triggers = table([0;7200], [0;0], 'VariableNames', {'time_sec','residual_sec'});
 h = plot_physiology_alignment(example_windows(), [], 7200, 1, triggers);
