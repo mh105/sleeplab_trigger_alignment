@@ -76,7 +76,12 @@ end
 active = trace > 1;
 if nnz(~active(1:end-1) & active(2:end)) > max(1000, numel(trace) / Fs)
     high = trace >= 42 & trace <= 43;
-    if ~any(~active(1:end-3) & high(2:end-2) & high(3:end-1) & high(4:end))
+    plateaus = high(2:end-2) & high(3:end-1) & high(4:end);
+    if ~any(plateaus)
+        return
+    end
+    active = edf_trigger_activity(trace, Fs);
+    if ~any(~active(1:end-3) & plateaus)
         return
     end
 end

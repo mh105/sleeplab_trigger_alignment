@@ -49,6 +49,35 @@ verifyEqual(testCase, Fs, 128)
 verifyEqual(testCase, label, 'TcPPG')
 end
 
+function testRaisedIdleAfterOrdinaryValidationKeepsPulseLevelsAndOnsets(testCase)
+for Fs = [64 128 256]
+    [trace, EEG, latency] = trigger_recording(Fs);
+    raised = (5*Fs:numel(trace))';
+    trace(raised) = max(trace(raised),12+0.03*sin(raised));
+    [signals, rate] = auto_trig_channel(struct('data_record_duration',1), ...
+        channel('DC',Fs),{trace});
+    verifyEqual(testCase,signals{1},trace)
+    [h,e] = initialize_alignment_inputs(EEG,500,trace,rate,256);
+    [~,e] = extract_triggers(h,e);
+    verifyEqual(testCase,e.validation_sequences.start_latency,latency(1))
+    verifyEqual(testCase,e.idle_runs.level,12,'AbsTol',0.03)
+    verifyEqual(testCase,e.trig_index,latency(8:end))
+    verifyEqual(testCase,e.event_table.max_value,trace(latency(8:end)))
+end
+end
+
+function testLeadingRequiresReturnToMeasuredIdle(testCase)
+Fs = 128;
+[trace,task] = leading_recording(Fs);
+trace(20*Fs:end) = max(12,trace(20*Fs:end));
+header.data_record_duration = 1;
+signals = auto_trig_channel(header,channel('DC',Fs),{trace});
+verifyEqual(testCase,signals{1},trace)
+trace(task(end):end) = 36.3;
+verifyError(testCase,@() auto_trig_channel(header,channel('DC',Fs),{trace}), ...
+    'auto_trig_channel:NoMatch')
+end
+
 function testDenseStartupNoiseDoesNotHideAValidChannel(testCase)
 trace = trigger_recording(64);
 noise = repmat([0; 45], 2000, 1);

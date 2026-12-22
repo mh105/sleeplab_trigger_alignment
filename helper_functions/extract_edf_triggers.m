@@ -3,9 +3,13 @@ function edf_input = extract_edf_triggers(edf_input, report)
 %   Auto selection uses the same decoder as alignment, with reporting off
 %   while evaluating candidates. DC_trace must already be on the TcPPG scale.
 
-zero_tolerance = 1;
 DC_channel_trace = edf_input.DC_trace(:);
-is_trigger_sample = DC_channel_trace > zero_tolerance;
+[is_trigger_sample, idle] = edf_trigger_activity(DC_channel_trace, edf_input.trigger_Fs);
+edf_input.idle_runs = idle;
+if report && ~isempty(idle)
+    fprintf('EDF elevated trigger baseline detected. Using idle level + 1 for pulse detection.\n')
+    disp(idle)
+end
 
 trigger_edges = diff([false; is_trigger_sample; false]);
 trigger_latency = find(trigger_edges == 1);

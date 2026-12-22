@@ -18,7 +18,14 @@ end
 % A stuck high final plateau produces no more rising edges. Require an
 % actual return to baseline after the last task pulse, through EOF.
 tail = edf_input.DC_trace(events.latency(end)+edf_input.trigger_Fs:end);
-if any(~isfinite(tail) | tail > 1)
+at_idle = tail <= 1;
+if isfield(edf_input,'idle_runs') && ~isempty(edf_input.idle_runs)
+    idle = edf_input.idle_runs(end,:);
+    if idle.first_sample <= events.latency(end) && idle.last_sample == numel(edf_input.DC_trace)
+        at_idle = abs(tail-idle.level) <= 1;
+    end
+end
+if any(~isfinite(tail) | ~at_idle)
     return
 end
 

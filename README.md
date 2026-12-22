@@ -414,9 +414,15 @@ For HD-EEG events it:
 - requires all remaining events to be `63` or `64`; and
 - requires each retained run of `64` events to contain exactly four triggers.
 
-[`extract_edf_triggers.m`](helper_functions/extract_edf_triggers.m) finds
-contiguous samples above the numeric threshold `1` and maps each chunk's peak
-to a trigger code. These thresholds apply to the loaded physical values for
+[`extract_edf_triggers.m`](helper_functions/extract_edf_triggers.m) normally
+finds contiguous samples above `1`. A raised idle level can join many pulses.
+For each run lasting at least two seconds and reaching at least 18,
+[`edf_trigger_activity.m`](helper_functions/edf_trigger_activity.m) checks
+whether at least 90% of samples are within one unit of the median. If the
+median plus one is below 18, that local threshold separates the pulses.
+The log records each affected span. Sampling times and amplitudes stay
+unchanged. The decoder maps each chunk's peak to a trigger code.
+These thresholds apply to the loaded physical values for
 explicit labels and to the converted working trace for Auto.
 
 | Trigger code | Accepted peak range |
