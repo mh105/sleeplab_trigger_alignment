@@ -79,16 +79,23 @@ if report
 end
 
 trigger_max_value = nan(numel(trigger_latency), 1);
+trigger_type = repmat("orphan", numel(trigger_latency), 1);
+peak_outside = false(size(trigger_type));
 for trigger_i = 1:numel(trigger_latency)
     trigger_values = DC_channel_trace(trigger_latency(trigger_i):trigger_offset(trigger_i));
     trigger_max_value(trigger_i) = max(trigger_values);
+    % Require a majority in one actual band. A single overshoot should
+    % neither erase a plateau nor turn a lower pulse into a higher code.
+    in_band = trigger_values >= trigger_voltage_ranges(:,1).' & ...
+        trigger_values <= trigger_voltage_ranges(:,2).';
+    supported = sum(in_band,1) > numel(trigger_values)/2;
+    if any(supported)
+        trigger_type(trigger_i) = trigger_codes(supported);
+        peak_outside(trigger_i) = trigger_max_value(trigger_i) > trigger_voltage_ranges(supported,2);
+    end
 end
-
-trigger_type = repmat("orphan", numel(trigger_latency), 1);
-for trigger_i = 1:numel(trigger_codes)
-    in_range = trigger_max_value >= trigger_voltage_ranges(trigger_i, 1) & ...
-        trigger_max_value <= trigger_voltage_ranges(trigger_i, 2);
-    trigger_type(in_range) = trigger_codes(trigger_i);
+if report && any(peak_outside)
+    fprintf('EDF pulses classified by plateau despite out-of-band peaks: %d\n',nnz(peak_outside))
 end
 
 ambiguous_32_pattern = ["1"; "2"; "4"; "8"; "16"; "63"; "64"];

@@ -32,6 +32,25 @@ verifyEqual(testCase, edf_output.trig_diff_sec, ...
     diff((double(edf_output.trig_index) - 1) ./ edf_input.trigger_Fs))
 end
 
+function testPulsePlateauSurvivesSingleHighSampleAndPreservesRawPeak(testCase)
+[h,e,expected] = build_inputs([],strings(0,1));
+e.DC_trace(75:81) = [42.364 42.370 42.376 42.382 42.400 43.014 42.379];
+e.DC_trace(116) = 42.4; % one high sample in a three-sample 63
+[~,out] = extract_triggers(h,e);
+verifyEqual(testCase,out.event_table.type,expected)
+verifyEqual(testCase,out.trig_index([1 5]),[75;115])
+verifyEqual(testCase,out.event_table.max_value([1 5]),[43.014;42.4])
+end
+
+function testNoPlateauMajorityLeavesOrphans(testCase)
+[h,e,expected] = build_inputs([],strings(0,1));
+% A tied vote, a median between unsupported levels, and an isolated spike.
+e.DC_trace(end+1:end+12) = [36.3 36.3 42.4 42.4 0 35 38 0 20 36.3 20 0];
+[~,out] = extract_triggers(h,e);
+verifyEqual(testCase,out.event_table.type,expected)
+verifyEqual(testCase,out.rejected_after_validation_count,3)
+end
+
 function testEdfWithoutValidationRetainsLeading63Triggers(testCase)
 edf_trigger_type = [ ...
     repmat("63", 3, 1); ...

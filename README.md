@@ -421,11 +421,14 @@ For each run lasting at least two seconds and reaching at least 18,
 whether at least 90% of samples are within one unit of the median. If the
 median plus one is below 18, that local threshold separates the pulses.
 The log records each affected span. Sampling times and amplitudes stay
-unchanged. The decoder maps each chunk's peak to a trigger code.
+unchanged. After splitting joined pulses, the decoder requires a strict
+majority of samples inside one code's band. An isolated overshoot cannot
+change the code of a stable plateau. The event table still reports the
+original peak in `max_value`.
 These thresholds apply to the loaded physical values for
 explicit labels and to the converted working trace for Auto.
 
-| Trigger code | Accepted peak range |
+| Trigger code | Accepted plateau range |
 | ---: | ---: |
 | `1` | 5–6 |
 | `2` | 11–12.1 |
