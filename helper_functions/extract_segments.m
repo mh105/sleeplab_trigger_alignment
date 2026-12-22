@@ -161,22 +161,9 @@ for segment_i = 1:n_segments
             interval_pairs, start_row(segment_i), end_row(segment_i), ...
             eeg_input, edf_input);
     [linear_fit, residual_sec, r_squared] = ...
-        fit_clock_drift(eeg_elapsed_sec, cumulative_difference_sec);
+        fit_trigger_clock(eeg_elapsed_sec, cumulative_difference_sec, ...
+        trigger_match_result.interval_tolerance_sec, segment_index(segment_i));
     max_abs_residual_sec = max(abs(residual_sec));
-
-    comparison_scale = max([abs(cumulative_difference_sec); 1]);
-    roundoff_tolerance_sec = 10 * eps(comparison_scale);
-    linearity_tolerance_sec = ...
-        trigger_match_result.interval_tolerance_sec + ...
-        roundoff_tolerance_sec;
-    if max_abs_residual_sec > linearity_tolerance_sec
-        error('extract_segments:NonlinearClockDrift', ...
-            ['Continuous segment %d is not consistent with linear clock ' ...
-             'drift: maximum detrended residual %.6f s exceeds the ' ...
-             '%.6f s tolerance.'], ...
-            segment_index(segment_i), max_abs_residual_sec, ...
-            trigger_match_result.interval_tolerance_sec)
-    end
 
     trigger_count(segment_i) = numel(eeg_elapsed_sec);
     trigger_drift_sec_per_sec(segment_i) = linear_fit(1);
@@ -274,31 +261,6 @@ eeg_elapsed_sec = (eeg_latency - eeg_latency(1)) ./ eeg_input.Fs;
 edf_elapsed_sec = (edf_latency - edf_latency(1)) ./ ...
     edf_input.trigger_Fs;
 cumulative_difference_sec = edf_elapsed_sec - eeg_elapsed_sec;
-
-end
-
-%%
-function [linear_fit, residual_sec, r_squared] = ...
-    fit_clock_drift(eeg_elapsed_sec, cumulative_difference_sec)
-
-linear_fit = polyfit(eeg_elapsed_sec, cumulative_difference_sec, 1);
-fitted_difference_sec = polyval(linear_fit, eeg_elapsed_sec);
-residual_sec = cumulative_difference_sec - fitted_difference_sec;
-
-sum_squared_residual = sum(residual_sec .^ 2);
-centered_difference_sec = ...
-    cumulative_difference_sec - mean(cumulative_difference_sec);
-total_sum_squares = sum(centered_difference_sec .^ 2);
-comparison_scale = max([abs(cumulative_difference_sec); 1]);
-roundoff_sum_squares = ...
-    numel(cumulative_difference_sec) * (10 * eps(comparison_scale)) ^ 2;
-if numel(cumulative_difference_sec) < 3
-    r_squared = NaN;
-elseif total_sum_squares <= roundoff_sum_squares
-    r_squared = double(sum_squared_residual <= roundoff_sum_squares);
-else
-    r_squared = 1 - sum_squared_residual ./ total_sum_squares;
-end
 
 end
 

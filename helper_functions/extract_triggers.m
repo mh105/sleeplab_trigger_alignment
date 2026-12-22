@@ -76,6 +76,8 @@ assert(all(run_lengths == 4), ...
 
 % store the event table and trigger index in samples
 eeg_input.event_table = eeg_alignment_event_table;
+% The gap from validation distinguishes otherwise identical task cycles.
+eeg_input.validation_end_latency = latency(validation_idx(end));
 eeg_input.trig_index = eeg_input.event_table.latency;
 eeg_input.amplifier_interruptions = amplifier_interruptions;
 

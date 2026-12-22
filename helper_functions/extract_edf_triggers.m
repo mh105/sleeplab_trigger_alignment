@@ -207,6 +207,10 @@ edf_input.validation_sequences = validation_sequences;
 edf_input.validation_sequence_count = validation_sequence_count;
 edf_input.last_validation_start_latency = last_validation_start_latency;
 edf_input.last_validation_end_latency = last_validation_end_latency;
+% A leading match must not infer terminal silence by filtering out later
+% detections, including orphans or incomplete runs of boundary pulses.
+edf_input.rejected_after_validation_count = nnz(~use_edf_alignment & ...
+    edf_trigger_table.latency > last_validation_end_latency);
 edf_input.pre_authoritative_validation_event_count = ...
     pre_authoritative_validation_event_count;
 

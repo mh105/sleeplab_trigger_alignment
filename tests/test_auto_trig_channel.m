@@ -101,6 +101,60 @@ verifyError(testCase, @() auto_trig_channel(struct('data_record_duration', 1), .
     'auto_trig_channel:AmbiguousMatch')
 end
 
+function testLeadingNativeScaleAndAmbiguity(testCase)
+trace = leading_recording(64);
+pap = (trace + 100) / 200 * 615 - 305;
+header.data_record_duration = 1;
+headers = [channel('TcPPG',128), channel('PAP Leak',64,-305,310)];
+[signals, Fs, label] = auto_trig_channel(header,headers, ...
+    {zeros(2*numel(trace),1),pap});
+verifyEqual(testCase,label,'PAP Leak')
+verifyEqual(testCase,Fs,64)
+verifyEqual(testCase,signals{1},trace,'AbsTol',1e-12)
+% A leading stream cannot silently override a second plausible channel.
+other = leading_recording(128);
+verifyError(testCase,@() auto_trig_channel(header,headers,{other,pap}), ...
+    'auto_trig_channel:AmbiguousMatch')
+continuous = trigger_recording(128);
+continuous(end+1:numel(other),1) = 0;
+verifyError(testCase,@() auto_trig_channel(header,headers,{continuous,pap}), ...
+    'auto_trig_channel:AmbiguousMatch')
+end
+
+function testRejectsUnprovenLeadingStreams(testCase)
+Fs = 128;
+[trace,task] = leading_recording(Fs);
+missing = trace;
+missing(1:task(1)-1) = 0;
+tooFew = trace;
+tooFew(task(20):end) = 0;
+tooShort = trace;
+tooShort(task(5):end) = 0;
+for t = 30:30:720
+    tooShort(task(4) + t*Fs + (0:5)) = 36.3;
+end
+% A trailing orphan and a lone 64 are both filtered out of the event
+% table. Neither is evidence of a silent terminal tail.
+orphan = trace;
+orphan(end-20:end-15) = 48;
+lone64 = trace;
+lone64(end-20:end-15) = 42.4;
+recovery = trace;
+recovery(end-20:end-15) = 36.3;
+stuck = trace;
+stuck(task(end):end) = 36.3;
+restart = [trace;trace];
+extraBoundary = trace;
+for k = 10:13
+    extraBoundary(task(k)+(0:5)) = 42.4;
+end
+for candidate = {missing,tooFew,tooShort,orphan,lone64,recovery,stuck,restart, ...
+        extraBoundary,trace(1:task(end)+Fs)}
+    verifyError(testCase,@() auto_trig_channel(struct('data_record_duration',1), ...
+        channel('TcPPG',Fs),candidate),'auto_trig_channel:NoMatch')
+end
+end
+
 function testNoCandidateWithUsableRateAndCalibration(testCase)
 trace = trigger_recording(64);
 headers = [channel('TcPPG', 64), channel('Bad', 64, 0, 0), ...
@@ -119,6 +173,18 @@ if nargin == 2
 end
 h = struct('signal_labels', label, 'samples_in_record', samples, ...
     'physical_min', lo, 'physical_max', hi);
+end
+
+function [trace,task] = leading_recording(Fs)
+% Stray pulse before validation, then four 64s and 24 task 63s.
+trace = zeros(3600*Fs,1);
+task = round((60+[(0:3)*1.023 3.069+(1:24)*60])*Fs)+1;
+samples = [1+round([1 11:.5:14]*Fs) task];
+levels = [42.4 5.9 12 18.1 24.1 30.2 36.3 42.4 ...
+    repmat(42.4,1,4) repmat(36.3,1,24)];
+for k = 1:numel(samples)
+    trace(samples(k)+(0:round(.05*Fs)-1)) = levels(k);
+end
 end
 
 function [trace, EEG, latency] = trigger_recording(Fs)

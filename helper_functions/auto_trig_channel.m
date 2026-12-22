@@ -1,9 +1,11 @@
 function [signalCell, trigger_Fs, label] = auto_trig_channel( ...
     header, signalHeader_all, signalCell_all)
-%AUTO_TRIG_CHANNEL Find the unique EDF signal with a repeated trigger cycle.
+%AUTO_TRIG_CHANNEL Find the unique EDF signal with a plausible trigger stream.
 %   Pass the three outputs of SleepEEG_loadedf(fn_edf). SIGNALCELL contains
 %   one working trace on the TcPPG scale, at the source's native TRIGGER_FS.
 %   The original EDF signals and headers remain in their physical units.
+%   A validated leading stream may end before a cycle repeats. Step 4
+%   must also confirm its timing against the HD-EEG trigger events.
 
 duration = header.data_record_duration;
 assert(isscalar(duration) && isfinite(duration) && duration > 0 && ...
@@ -37,7 +39,7 @@ for i = 1:numel(signalHeader_all)
     if lo ~= -100 || hi ~= 100
         trace = (trace - lo) ./ (hi - lo) .* 200 - 100;
     end
-    if ~has_trigger_cycle(trace, Fs)
+    if ~has_trigger_stream(trace, Fs)
         continue
     end
 
@@ -51,18 +53,18 @@ end
 candidates = candidates(candidates ~= "");
 if isempty(candidates)
     error('auto_trig_channel:NoMatch', ...
-        ['No EDF signal with a repeated 50-trigger cycle was found. ' ...
+        ['No EDF signal with a repeated 50-trigger cycle or a validated leading stream was found. ' ...
          'Auto requires at least 64 Hz and an integer 256 Hz scalp-to-trigger ratio.'])
 elseif numel(candidates) > 1
     error('auto_trig_channel:AmbiguousMatch', ...
-        'Multiple EDF signals have a repeated 50-trigger cycle: %s.', ...
+        'Multiple EDF signals have plausible trigger streams: %s.', ...
         strjoin(candidates, ', '))
 end
 fprintf('Auto selected EDF trigger %s. Working scale is [-100, 100].\n', ...
     candidates(1));
 end
 
-function found = has_trigger_cycle(trace, Fs)
+function found = has_trigger_stream(trace, Fs)
 found = false;
 if isempty(trace) || any(~isfinite(trace)) || max(trace) < 42
     return
@@ -80,12 +82,13 @@ if nnz(~active(1:end-1) & active(2:end)) > max(1000, numel(trace) / Fs)
 end
 
 try
-    decoded = extract_edf_triggers(struct('DC_trace', trace), false);
+    decoded = extract_edf_triggers(struct('DC_trace',trace,'trigger_Fs',Fs), false);
     % As in match_triggers, only cycles after the last validation count.
     first = decoded.pre_authoritative_validation_event_count + 1;
     events = decoded.event_table(first:end, :);
     % Two bounded 50-trigger cycles need at least three four-64 boundaries.
     if height(events) < 104 || nnz(events.type == "64") < 12
+        found = is_leading_edf_candidate(decoded);
         return
     end
     cycle = extract_canonical_cycle(events, Fs, 2 / Fs);
