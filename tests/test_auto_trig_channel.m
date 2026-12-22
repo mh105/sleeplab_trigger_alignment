@@ -66,6 +66,65 @@ for Fs = [64 128 256]
 end
 end
 
+function testMaskedValidationThroughAutoAndClockMatching(testCase)
+for Fs = [64 128 256]
+    [trace, EEG, latency] = trigger_recording(Fs);
+    trace = max(trace,12);
+    trace(5:7) = 42.4; % isolated test pulse before validation
+    trace(latency(10)+1) = 43.014;
+    [signals,rate] = auto_trig_channel(struct('data_record_duration',1), ...
+        channel('DC',Fs),{trace});
+    [h,e] = initialize_alignment_inputs(EEG,500,signals{1},rate,256);
+    [h,e] = extract_triggers(h,e);
+    verifyEqual(testCase,e.masked_validation_latency,latency(3:7))
+    verifyEqual(testCase,e.validation_sequences.start_latency,latency(3))
+    verifyEqual(testCase,e.last_validation_end_latency,latency(7))
+    verifyEqual(testCase,e.trig_index,latency(8:end))
+    verifyEqual(testCase,e.event_table.type,h.event_table.type)
+    [s,~,mode] = align_trigger_clocks(h,e);
+    verifyEqual(testCase,mode,"continuous")
+    verifyEqual(testCase,s.trigger_count,numel(latency)-7)
+end
+end
+
+function testMissingValidationCodesRequireLocalIdleAndHDConfirmation(testCase)
+Fs = 128;
+[trace, EEG, latency] = trigger_recording(Fs);
+[h,e] = initialize_alignment_inputs(EEG,500,max(12,trace),Fs,256);
+% Check both the visible train and its gap to the first task quartet.
+for ev = [4 8 10]
+    wrong = h;
+    wrong.EEG.event(ev).latency = wrong.EEG.event(ev).latency+15;
+    verifyError(testCase,@() extract_triggers(wrong,e), ...
+        'extract_triggers:MaskedValidationMismatch')
+end
+late = e;
+late.DC_trace(1:latency(2)) = 0;
+verifyError(testCase,@() extract_triggers(h,late), ...
+    'extract_triggers:MaskedValidationMismatch')
+% Missing codes at zero idle are still unsupported.
+trace(1:latency(3)-1) = 0;
+e.DC_trace = trace;
+verifyError(testCase,@() extract_triggers(h,e),'extract_edf_triggers:UnexpectedType')
+end
+
+function testMaskedValidationMustBeUniqueAndContiguous(testCase)
+Fs = 128;
+[trace,~,latency] = trigger_recording(Fs);
+trace = max(trace,12);
+missing = trace;
+missing(latency(5)+(0:5)) = 12;
+extra = trace;
+extra(latency(7)+(20:25)) = 48;
+shifted = trace;
+shifted(latency(6)+(0:5)) = 12;
+shifted(latency(6)+(16:21)) = 36.3;
+for candidate = {missing,extra,shifted,[trace;trace]}
+    verifyError(testCase,@() auto_trig_channel(struct('data_record_duration',1), ...
+        channel('DC',Fs),candidate),'auto_trig_channel:NoMatch')
+end
+end
+
 function testLeadingRequiresReturnToMeasuredIdle(testCase)
 Fs = 128;
 [trace,task] = leading_recording(Fs);

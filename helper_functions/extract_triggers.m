@@ -91,6 +91,10 @@ end
 
 %% build trigger table from EDF trigger channel
 edf_input = extract_edf_triggers(edf_input, true);
+if ~isempty(edf_input.masked_validation_latency)
+    verify_masked_validation(edf_input,latency(validation_idx), ...
+        eeg_alignment_event_table,eeg_input.Fs)
+end
 
 %% Extract trigger latencies and plot them
 % Compute the latencies in seconds
@@ -146,6 +150,30 @@ end
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % ADDITIONAL HELPER FUNCTIONS
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function verify_masked_validation(edf,hd_validation,task,hd_Fs)
+id = 'extract_triggers:MaskedValidationMismatch';
+assert(height(task) >= 4 && all(task.type(1:4) == "64"),id, ...
+    'A masked EDF validation requires an opening HD-EEG quartet.')
+% Compare all visible intervals, including the gap to the first task pulse.
+visible = edf.masked_validation_latency;
+edf_intervals = diff([visible;edf.event_table.latency(1:4)])/edf.trigger_Fs;
+hd_intervals = diff([hd_validation(3:7);task.latency(1:4)])/hd_Fs;
+tol = 2/min(edf.trigger_Fs,hd_Fs);
+assert(all(hd_intervals > 0) && all(abs(edf_intervals-hd_intervals) <= tol),id, ...
+    'Masked EDF validation or opening quartet disagrees with HD-EEG by more than %.3f ms.',1000*tol)
+% Confirm the raised level was already present where 1 and 2 should be.
+% Never invent EDF timestamps for those codes.
+first = visible(1)-round((hd_validation(3)-hd_validation(1))/hd_Fs*edf.trigger_Fs);
+idle = edf.idle_runs;
+level = idle.level(idle.first_sample <= first & idle.last_sample >= visible(1));
+assert(isscalar(level) && first < visible(1) && ...
+    all(abs(edf.DC_trace(first:visible(1)-1)-level) <= 1),id, ...
+    'The EDF idle level does not account for both missing validation codes.')
+fprintf(['EDF validation codes 1 and 2 masked by idle level %.3f. ' ...
+    'Verified 4,8,16,32,64 and opening quartet against HD-EEG (max difference %.3f ms).\n'], ...
+    level,1000*max(abs(edf_intervals-hd_intervals)))
+end
+
 function interruptions = build_amplifier_interruptions( ...
     event_idx, latency, raw_event_text, ...
     is_disconnect, is_reconnect, alignment_event_table)

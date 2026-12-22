@@ -132,6 +132,21 @@ for trigger_i = 1:(height(edf_trigger_table) - numel(edf_validation_pattern) + 1
     end
 end
 
+% A raised idle can hide exactly the two lowest validation levels. In
+% Auto this is provisional. extract_triggers checks the actual HD events
+% before either clock path may use this start.
+edf_input.masked_validation_latency = zeros(0,1);
+if isempty(validation_start_row) && ~isempty(idle)
+    start = masked_validation_start(trigger_type,trigger_latency,idle,edf_input.trigger_Fs);
+    if ~isempty(start)
+        validation_start_row = start;
+        validation_end_row = start+4;
+        is_edf_validation(start:start+4) = true;
+        edf_trigger_table.type(start+3) = "32";
+        edf_input.masked_validation_latency = trigger_latency(start:start+4);
+    end
+end
+
 validation_sequences = table( ...
     edf_trigger_table.latency(validation_start_row), ...
     edf_trigger_table.latency(validation_end_row), ...
@@ -225,4 +240,30 @@ edf_input.rejected_after_validation_count = nnz(~use_edf_alignment & ...
 edf_input.pre_authoritative_validation_event_count = ...
     pre_authoritative_validation_event_count;
 
+end
+
+function start = masked_validation_start(types,latency,idle,Fs)
+% Full validations and restarts take precedence. Require a unique visible
+% suffix, adjacent in the raw pulse list, followed by an intact quartet.
+start = [];
+suffix = ["4";"8";"16";"63";"64"];
+candidates = find(types == "4");
+candidates = candidates(candidates+4 <= numel(types));
+candidates = candidates(arrayfun(@(k) isequal(types(k:k+4),suffix),candidates));
+if numel(candidates) ~= 1
+    return
+end
+k = candidates(1);
+if k+8 > numel(types) || any(types(k+5:k+8) ~= "64") || ...
+        (k+9 <= numel(types) && types(k+9) == "64")
+    return
+end
+% The Stanford validation train steps every ~0.5 s. The idle cutoff must
+% cover the whole code-2 band (through 12.1) and persist across startup.
+if any(abs(diff(latency(k:k+4))/Fs-0.5) > 0.05) || ...
+        ~any(idle.first_sample <= latency(k) & idle.last_sample >= latency(k+8) & ...
+        idle.level+1 >= 12.1)
+    return
+end
+start = k;
 end

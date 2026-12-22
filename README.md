@@ -111,9 +111,9 @@ fails early for most violations:
   events are the validation sequence `1, 2, 4, 8, 16, 32, 64`.
 - The decoded EDF may contain zero or more `1, 2, 4, 8, 16, 32, 64`
   validation sequences. When more than one is present, the final sequence is
-  authoritative for restart alignment. A recording with no EDF validation is
-  accepted only through the guarded partial-cycle late-start path described in
-  step 4.
+  authoritative for restart alignment. Step 4 also checks for a raised idle
+  level that masks only `1` and `2`. Without either form of validation the
+  guarded partial-cycle late-start path is the only supported start.
 - After validation events are removed, alignment triggers are only `63` and
   `64`, and `64` occurs in runs of exactly four.
 - Continuous matching requires compatible repeating 50-trigger cycles.
@@ -450,9 +450,19 @@ When a complete EDF validation sequence is found, triggers before the first
 complete sequence are excluded as startup noise. Task markers other than `63`
 and `64` before the final validation sequence are also excluded. Valid `63`/`64`
 triggers between validation sequences remain available for restart alignment.
-Unexpected mapped trigger types after the final validation still fail. Without
-a complete validation sequence, leading triggers retain the existing partial-cycle
-checks.
+Unexpected mapped trigger types after the final validation still fail.
+
+If no complete validation is present, an elevated idle can hide codes `1`
+and `2`. The only supported partial validation is a unique, contiguous
+`4,8,16,32,64` at 0.50 ± 0.05 s intervals followed by four task `64`s.
+The same elevated span must cover this sequence, with a detection threshold
+of at least 12.1. Auto may screen this candidate provisionally.
+[`extract_triggers.m`](helper_functions/extract_triggers.m) checks the
+idle signal back to the predicted time of code `1`. It compares the
+visible intervals, the gap to the first task pulse and the three quartet
+intervals with HD-EEG, within two samples at the slower trigger rate.
+Disagreement stops alignment before either clock fit. The validation table
+starts at the observed `4`. No missing timestamps are synthesized.
 
 Trigger times in both systems use MATLAB's one-based sample convention:
 
