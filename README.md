@@ -644,6 +644,23 @@ more than 150 ms away. A second local maximum 15–150 ms away that reaches
 90% of the best peak is also ambiguous. This check helps distinguish nearby
 opposite-polarity QRS peaks. A quadratic interpolation refines the peak location.
 
+#### Keep a consistent ECG polarity within each segment
+
+Two opposite peaks of the same QRS complex can trade places as the
+strongest peak. This can look like a timing jump. After the ordinary
+window checks, [filter_ecg_polarity](helper_functions/filter_ecg_polarity.m)
+counts the signs of **accepted ECG peaks only** in the usable interval.
+The provisional rule requires at least 20 accepted windows and at least
+80% of them with the same sign. Either sign can win independently in
+each segment. EOG measurements do not enter the vote.
+
+The CSV retains the original delay and correlation for each excluded
+window with status `polarity mismatch`. The code never substitutes a
+secondary peak or recovers a previously rejected window. If the vote is
+inconclusive, the original measurements and polarity checks stay in force.
+The interruption scan, coverage checks and fits use the retained windows.
+The fit still needs at least 20 windows after filtering.
+
 #### Check for interruptions before fitting a global line
 
 [detect_physiology_interruptions](helper_functions/detect_physiology_interruptions.m)
@@ -675,6 +692,10 @@ accepted pair, more than 10 minutes
 unsupported at either edge, or three consecutive one-minute search-limit
 hits with no supporting pair. A large shift can move all peaks outside
 the ±2 s search. Short periods of bad signal can retain valid elapsed time.
+In continuous alignment the 30-minute interior and 10-minute edge limits
+also apply to gaps containing discarded ECG peaks when no accepted
+physiological pair covers the gap. Unrelated gaps keep the usual
+continuous-mode checks.
 
 ### 4.5. Validate the offset and additional linear drift
 
@@ -727,7 +748,8 @@ Review the following files in `clinical` for each segment.
 - The accompanying `.mat` holds the segment bounds and clock coefficients,
   `trigger_residuals`, `channel_quality`, HD mapping, sampling rates,
   `range_mode`, `usable_sec`, `trigger_mode`, `interruptions` and fit results or rejection
-  reason. The columns of `timing.pair_models_sec` are the delay at the
+  reason. The segment's `ecg_polarity` is +1 or −1 for a selected sign
+  and 0 for an inconclusive vote. The columns of `timing.pair_models_sec` are the delay at the
   usable start and the change over the usable interval in seconds, ordered
   by `timing.pair_names`. The resampler's `timing.offset_sec` always refers
   to the first matched trigger, even for a nonzero usable start.
@@ -871,6 +893,8 @@ the original window centers. It excludes unsupported edges and the first
 and last 60 seconds of supported data to avoid filter transients. No second
 fit is applied. [verify_physiology_alignment](helper_functions/verify_physiology_alignment.m)
 checks the selected reference against the original clinical recording.
+ECG reuses the segment's original polarity decision, including an
+inconclusive vote. Delivery measurements cannot choose a different sign.
 
 - At least 80% of the previously accepted interior windows must still
   pass with the same polarity. At least ten must remain, with observations

@@ -190,6 +190,13 @@ for s = 1:height(matched_segments)
     [measurements{s}, channel_quality] = measure_physiology_lags( ...
         segment, eeg_input, edf_input, header_all, signalHeader_all, ...
         signalCell_all, channel_overrides, [], usable_sec);
+    % Select once per segment, before the interruption scan and the fit.
+    % The original peaks and delays remain available in the diagnostic CSV.
+    [measurements{s},ecg_polarity] = filter_ecg_polarity(measurements{s});
+    ecg = measurements{s}(measurements{s}.pair == "ECG",:);
+    fprintf(['Segment %d ECG polarity %+.0f (0 = undecided). ' ...
+        '%d accepted, %d opposite-polarity windows excluded.\n'], ...
+        s,ecg_polarity,nnz(ecg.status == "accepted"),nnz(ecg.status == "polarity mismatch"))
     report_base{s} = fullfile(clinical_directory, sprintf( ...
         '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
     writetable(measurements{s},[report_base{s} '.csv'])
@@ -202,7 +209,7 @@ for s = 1:height(matched_segments)
     end
     timing = [];
     rejection = '';
-    % Scan raw lag estimates first. A single global slope can absorb a
+    % Scan retained lag estimates first. A single global slope can absorb a
     % timing step, especially when windows are missing around the break.
     [interruptions,failure] = detect_physiology_interruptions( ...
         measurements{s},segment,eeg_input,usable_sec);
@@ -210,6 +217,7 @@ for s = 1:height(matched_segments)
     if isempty(failure)
         try
             timing = fit_physiology_alignment(measurements{s},segment.edf_duration_sec,s,usable_sec);
+            timing.ecg_polarity = ecg_polarity;
         catch exception
             if ~startsWith(exception.identifier,'fit_physiology_alignment:')
                 rethrow(exception)
@@ -232,7 +240,7 @@ for s = 1:height(matched_segments)
     assessment{s} = timing;
     save([report_base{s} '.mat'],'segment','timing','rejection','trigger_residuals', ...
         'channel_mapping','channel_quality','trigger_Fs','edf_Fs','trigger_mode','interruptions', ...
-        'range_mode','usable_sec')
+        'range_mode','usable_sec','ecg_polarity')
     h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec, ...
         s,trigger_residuals,usable_sec,interruptions);
     timing_figures{s} = save_and_track_alignment_figure(h, ...
@@ -270,6 +278,7 @@ for s = 1:height(matched_segments)
     delivered.valid_range = valid_range;
     after = measure_physiology_lags(segment, [], edf_input, header_all, ...
         signalHeader_all, signalCell_all, {}, delivered, usable_sec);
+    after = filter_ecg_polarity(after,assessment{s}.ecg_polarity);
     clear delivered
     writetable(after,[report_base{s} '_delivered.csv'])
     save([report_base{s} '.mat'],'valid_range','-append')

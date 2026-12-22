@@ -9,7 +9,7 @@ function [checks, failure] = detect_physiology_interruptions(windows, segment, e
 
 limits.step = 0.015;        % seconds, as in fit_physiology_alignment
 limits.local = 30*60;       % maximum span on either side, in seconds
-limits.gap = 30*60;         % maximum unsupported center gap in leading mode
+limits.gap = 30*60;         % maximum unsupported center gap for coverage checks
 limits.edge = 10*60;        % maximum unsupported leading or trailing edge
 limits.search = 3;          % consecutive minutes at a lag search boundary
 failure = [];
@@ -19,8 +19,9 @@ for pair = unique(windows.pair(accepted))'
     part = sortrows(windows(accepted & windows.pair == pair,:),'time_sec');
     checks = [checks; compare_flanks(part,limits)]; %#ok<AGROW>
 end
-if ismember('trigger_mode',segment.Properties.VariableNames) && segment.trigger_mode == "leading"
-    % Continuous mode retains the usual coverage limits of the global fit.
+leading = ismember('trigger_mode',segment.Properties.VariableNames) && segment.trigger_mode == "leading";
+excluded = windows.time_sec(windows.pair == "ECG" & windows.status == "polarity mismatch");
+if leading
     % Beyond the last paired trigger, disappearance of *all* timing evidence
     % can also mean a jump larger than the +/-2 s lag search.
     checks = [checks; check_coverage(windows,accepted,usable_sec,limits)];
@@ -40,6 +41,16 @@ if ismember('trigger_mode',segment.Properties.VariableNames) && segment.trigger_
             row.marker_suggests = "HD-EEG";
             row.suspected_system = "HD-EEG";
             checks = [checks; row];
+        end
+    end
+elseif ~isempty(excluded)
+    % Continuous triggers still anchor the clock. Guard only unsupported
+    % gaps spanning discarded ECG evidence. Either EOG can cover the gap.
+    gaps = check_coverage(windows,accepted,usable_sec,limits);
+    gaps = gaps(gaps.status == "coverage gap",:);
+    for k = 1:height(gaps)
+        if any(excluded > gaps.before_sec(k) & excluded < gaps.after_sec(k))
+            checks = [checks; gaps(k,:)]; %#ok<AGROW>
         end
     end
 end
