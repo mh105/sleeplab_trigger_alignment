@@ -501,11 +501,12 @@ the first complete post-validation cycle must match HD-EEG cycle 1, and its firs
 regular `64` becomes the restart anchor.
 
 Each paired `9001`/`9002` amplifier interruption is audited against EDF timing.
-A single affected interval is retained only when it remains within tolerance;
-supported mismatched or multi-interval brackets are excluded only when their
-anchors map safely and a post-reconnect interval confirms re-locking. Ambiguous
-or inconsistent evidence requires manual review or fails explicitly rather than
-being resolved by guessing an offset. A final disconnect without a reconnect is
+A single affected interval is retained only when it remains within tolerance.
+Supported mismatched or multi-interval brackets are excluded only when their
+anchors map safely and a post-reconnect interval confirms re-locking. If the
+matcher marks an interruption as `manual_review`, `align_recordings` raises
+`align_trigger_clocks:UnresolvedInterruption` before segment extraction.
+A final disconnect without a reconnect is
 treated as terminal EEG loss when its pre-disconnect anchor maps safely to EDF,
 ending the trusted segment at that anchor.
 
@@ -645,8 +646,13 @@ lost HD time, and an upward step suggests lost EDF time. Conflicting
 evidence, incomplete markers or contradictory modalities leave the source
 uncertain. These checks do not automatically insert or remove samples.
 
-Leading alignment also stops for an unresolved HD amplifier marker,
-more than 30 minutes without any accepted pair, more than 10 minutes
+In leading alignment, an HD amplifier interruption inside the projected
+segment stops the run even if it falls inside a brief gap with no usable
+EOG or ECG. A good fit elsewhere cannot clear the interruption. The code
+saves Step 4 diagnostics and raises an exception before resampling or export.
+
+Additional reasons to stop include more than 30 minutes without any
+accepted pair, more than 10 minutes
 unsupported at either edge, or three consecutive one-minute search-limit
 hits with no supporting pair. A large shift can move all peaks outside
 the ±2 s search. Short periods of bad signal can retain valid elapsed time.
@@ -1091,8 +1097,8 @@ new files.
   a MATLAB string scalar and ignores case. The CNT, `.set`, and clinical EDF
   basenames are fixed from the subject code. Plotting and the external lab-code
   paths remain hard-coded.
-- In continuous alignment the top-level function does not stop solely because the matcher reports that
-  nonterminal data require re-locking; it can write the earlier trustworthy
+- In continuous alignment a request to re-lock after trigger loss alone
+  can still allow the pipeline to write the earlier trustworthy
   segments and leave later aligned montage derivations at zero, using the
   pathway-specific direct rows described above.
   Review the alignment plot and segment table. A terminal region without a

@@ -103,6 +103,28 @@ verifyEqual(testCase,rows.amplifier_status(rows.is_failure),"missing_reconnect")
 verifyEqual(testCase,rows.suspected_system(rows.is_failure),"uncertain")
 end
 
+function testDisconnectInsideShortGapAfterLastPairStopsEvenWithGoodGlobalFit(testCase)
+[w,seg,eeg] = recording();
+seg.last_pair_sec = 1487;
+w.peak_r = ones(height(w),1);
+w = [w;w;w];
+w.pair = repelem(["ECG";"EOG_M2";"EOG_bipolar"],100);
+gap = abs(w.time_sec-3000)<180;
+w.status(gap) = "bad signal";
+w.delay_sec(gap) = NaN;
+% A temporary signal dropout alone is allowed, as in sas_022.
+[~,failure] = detect_physiology_interruptions(w,seg,eeg,[0 6000]);
+verifyEmpty(testCase,failure)
+fit = fit_physiology_alignment(w,6000,1);
+verifyEqual(testCase,numel(fit.support),3)
+% The identical gap with a recorded disconnect must never be bridged.
+eeg.amplifier_interruptions = marker(seg,3000);
+[rows,failure] = detect_physiology_interruptions(w,seg,eeg,[0 6000]);
+verifyEqual(testCase,failure.identifier,'detect_physiology_interruptions:UnresolvedTiming')
+verifyEqual(testCase,rows.status(rows.is_failure),"amplifier marker")
+verifyGreaterThan(testCase,rows.before_sec(rows.is_failure),seg.last_pair_sec)
+end
+
 function testLeadingCoverageUsesAllPairsButComparesLikeWithLike(testCase)
 [w,seg,eeg] = recording();
 eog = w;

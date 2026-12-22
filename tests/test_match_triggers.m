@@ -300,6 +300,22 @@ verifyFalse(testCase, ...
     result.amplifier_interruptions.exclude_from_segments)
 end
 
+function testClockRejectsUnresolvedMarkerButAllowsConfirmedSplit(testCase)
+[eeg,edf] = build_pair(complete_keep,complete_keep);
+eeg.EEG.pnts = eeg.event_table.latency(end)+eeg.Fs;
+edf.DC_trace = zeros(1,edf.event_table.latency(end)+edf.trigger_Fs);
+% The task schedules match perfectly, but a full cycle between the
+% amplifier markers makes the post-reconnect placement ambiguous.
+unknown = attach_amplifier_interruption(eeg,70,120,"paired");
+verifyError(testCase,@() align_trigger_clocks(unknown,edf), ...
+    'align_trigger_clocks:UnresolvedInterruption')
+known = attach_amplifier_interruption(eeg,70,73,"paired");
+segments = align_trigger_clocks(known,edf);
+verifyEqual(testCase,height(segments),2)
+verifyEqual(testCase,segments.eeg_end_sample(1),eeg.event_table.latency(70))
+verifyEqual(testCase,segments.eeg_start_sample(2),eeg.event_table.latency(73))
+end
+
 function testCrossBoundaryBracketRelocksWithoutCycleAmbiguity(testCase)
 [eeg, edf, ~] = build_pair(complete_keep, complete_keep);
 eeg_start_anchor = eeg.chunk_report.end_event_index(2) - 1;

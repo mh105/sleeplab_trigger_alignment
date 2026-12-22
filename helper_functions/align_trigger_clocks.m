@@ -21,6 +21,20 @@ if ~any(early)
     mode = "continuous";
     fprintf('Trigger alignment: continuous\n')
     [result,eeg,edf,match_plot] = match_triggers(eeg,edf,plot_checks);
+    % A plausible run of paired intervals can cross a disconnect whose
+    % EDF anchors the matcher could not establish. A global physiology
+    % fit could pass using only windows outside that break.
+    events = result.amplifier_interruptions;
+    unresolved = find(events.resolution_status == "manual_review",1);
+    if ~isempty(unresolved)
+        if ~isempty(match_plot)
+            close(match_plot)
+        end
+        error('align_trigger_clocks:UnresolvedInterruption', ...
+            ['HD-EEG amplifier interruption %d at %.3f s has no reliable EDF ' ...
+             'trigger alignment. Review the interruption before export.'], ...
+            events.interruption_id(unresolved),(events.disconnect_latency(unresolved)-1)/eeg.Fs)
+    end
     [segments,drift_plot,residuals] = extract_segments(result,eeg,edf,plot_checks);
     segments.trigger_mode = repmat(mode,height(segments),1);
     segments.last_pair_sec = segments.edf_duration_sec;
