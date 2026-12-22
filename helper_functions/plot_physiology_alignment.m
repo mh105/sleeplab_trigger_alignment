@@ -1,5 +1,5 @@
 function h = plot_physiology_alignment(windows, timing, duration_sec, ...
-    segment_i, trigger_residuals, usable_sec)
+    segment_i, trigger_residuals, usable_sec, checks)
 %PLOT_PHYSIOLOGY_ALIGNMENT Show timing evidence for one trigger segment.
 %   TIMING is the result of fit_physiology_alignment, or [] on rejection.
 %   Rejected windows appear only in the coverage plot. Their candidate lags
@@ -8,6 +8,7 @@ function h = plot_physiology_alignment(windows, timing, duration_sec, ...
 %   relative to the first matched pulse (time_sec) and measured minus
 %   fitted EDF time (residual_sec). Show these even if physiology fails.
 %   USABLE_SEC limits the displayed fit without cropping trigger residuals.
+%   CHECKS shows local steps, including brackets across missing evidence.
 
 if nargin < 6
     usable_sec = [0 duration_sec];
@@ -27,8 +28,10 @@ end
 span = [0 duration_sec] / unit;
 has_fit = ~isempty(timing);
 has_triggers = nargin >= 5 && ~isempty(trigger_residuals);
+has_checks = nargin >= 7 && ~isempty(checks);
+leading = has_triggers && trigger_residuals.time_sec(end) < duration_sec-1;
 h = figure('Color', 'w');
-layout = tiledlayout(h, 3 + 2*has_fit + 2*has_triggers, 1, 'TileSpacing', 'compact', ...
+layout = tiledlayout(h, 3 + 2*has_fit + 2*has_triggers + 3*has_checks, 1, 'TileSpacing', 'compact', ...
     'Padding', 'compact');
 delay = nexttile(layout, [2 1]);
 hold(delay, 'on')
@@ -50,6 +53,9 @@ else
     panels = delay;
 end
 restricted = ~isequal(usable_sec,[0 duration_sec]);
+if leading
+    summary = [summary sprintf('   |   LEADING, last pair at %.1f min',trigger_residuals.time_sec(end)/60)];
+end
 if restricted
     summary = [summary sprintf('   |   QC %.1f to %.1f min',usable_sec/60)];
 end
@@ -67,7 +73,28 @@ if has_triggers
     panels = [panels trigger];
 end
 
-coverage = nexttile(layout);
+if has_checks
+    steps = nexttile(layout,[2 1]);
+    hold(steps,'on')
+    for p = 1:3
+        rows = checks(checks.pair == pairs(p),:);
+        if isempty(rows)
+            continue
+        end
+        plot(steps, (rows.before_sec+rows.after_sec)/(2*unit), ...
+            1000*rows.step_sec,'.','Color',colors(p,:),'MarkerSize',9)
+    end
+    yline(steps,[-15 15],'--','Color',[0.7 0.2 0.1])
+    ylabel(steps,'Step (ms)')
+    title(steps,'Local delay changes across neighboring windows and gaps   |   Dashed limits at ±15 ms')
+    set(steps,'Tag','physiology_steps')
+    panels = [panels steps];
+    for k = find(checks.is_failure)'
+        xline(steps,[checks.before_sec(k) checks.after_sec(k)]/unit, ...
+            '-','Color',[0.8 0.1 0.1],'LineWidth',1.5)
+    end
+end
+coverage = nexttile(layout,[1+has_checks 1]);
 hold(coverage, 'on')
 counts = strings(1,3);
 for p = 1:3
@@ -117,6 +144,12 @@ if has_fit
 end
 set(panels, 'YGrid', 'on', 'XTickLabel', [])
 panels = [panels coverage];
+if leading
+    for ax = panels
+        xline(ax,trigger_residuals.time_sec(end)/unit,'--','Color',ink, ...
+            'LineWidth',1.5,'HandleVisibility','off')
+    end
+end
 if restricted
     for edge = usable_sec(usable_sec > 0 & usable_sec < duration_sec)
         for ax = panels

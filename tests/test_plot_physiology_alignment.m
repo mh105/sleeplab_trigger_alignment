@@ -74,6 +74,24 @@ verifyEqual(testCase, eye.YData, -292, 'AbsTol', 1e-10)
 verifyLessThan(testCase, delay.YLim(2), 0)
 end
 
+function testLeadingRejectionShowsBracketAndObservedPulsesOnly(testCase)
+triggers = table([0;1500],[0;0.004], ...
+    'VariableNames',{'time_sec','residual_sec'});
+checks = table("ECG",3000,4200,-0.020,true,'VariableNames', ...
+    {'pair','before_sec','after_sec','step_sec','is_failure'});
+h = plot_physiology_alignment(example_windows(),[],7200,1,triggers,[0 7200],checks);
+testCase.addTeardown(@delete,h)
+steps = findall(h,'Tag','physiology_steps');
+verifyEqual(testCase,steps.XLim,[0 2])
+point = findall(steps,'Type','line');
+verifyEqual(testCase,point.YData,-20)
+verifyEqual(testCase,point.XData,1)
+ax = findall(h,'Tag','trigger_residual');
+pulses = findall(ax,'Type','line');
+verifyEqual(testCase,pulses.XData,[0 1500]/3600)
+verifyEmpty(testCase,findall(h,'DisplayName','Selected fit'))
+end
+
 function testShortSegmentOrAllWindowsRejected(testCase)
 windows = example_windows();
 windows.status(:) = "weak";

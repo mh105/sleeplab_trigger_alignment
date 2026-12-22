@@ -42,6 +42,47 @@ verifyEqual(testCase,fit.offset_sec,-0.22,'AbsTol',0.001)
 verifyEqual(testCase,fit.drift_sec_per_sec,18e-6,'AbsTol',1e-6)
 end
 
+function testInterruptedWaveformsOnAnExtrapolatedClock(testCase)
+% Remove real samples from one stream at a time, keeping the provisional
+% mapping fixed. The trailing fill lies outside every measurement window.
+duration = 1216;
+cut = duration/2;
+for system = ["HD-EEG","EDF"]
+    args = make_fixture(128,duration,0.44,8.2e-6);
+    s = args{1};
+    s.segment_index = 1;
+    s.edf_duration_sec = duration;
+    s.trigger_mode = "leading";
+    args{2}.amplifier_interruptions = table();
+    if system == "HD-EEG"
+        [offset,rate] = hd_sample_map(s,duration);
+        first = s.eeg_start_sample + round(offset+rate*cut);
+        x = args{2}.EEG.data;
+        args{2}.EEG.data = [x(:,1:first-1),x(:,first+10:end),zeros(size(x,1),10)];
+        args{2}.amplifier_interruptions = table(first,first+1,"paired", ...
+            'VariableNames',{'disconnect_latency','reconnect_latency','pairing_status'});
+        expected = -10/rate;
+    else
+        for c = 1:numel(args{6})
+            fs = args{5}(c).samples_in_record/args{4}.data_record_duration;
+            first = 1+((s.edf_start_sample-1)/args{3}.trigger_Fs+cut)*fs;
+            lost = fs*5/256;
+            x = args{6}{c}(:);
+            args{6}{c} = [x(1:first-1);x(first+lost:end);zeros(lost,1)];
+        end
+        expected = 5/256;
+    end
+    w = measure_physiology_lags(args{:});
+    [checks,failure] = detect_physiology_interruptions(w,s,args{2},[0 duration]);
+    verifyEqual(testCase,failure.identifier,'detect_physiology_interruptions:TimingJump')
+    jumps = checks(checks.is_failure,:);
+    verifyEqual(testCase,height(jumps),3)
+    verifyEqual(testCase,jumps.suspected_system,repmat(system,3,1))
+    verifyEqual(testCase,jumps.step_sec,repmat(expected,3,1),'AbsTol',0.001)
+    verifyTrue(testCase,all(jumps.before_sec < cut & jumps.after_sec > cut))
+end
+end
+
 function testCardiacOnlyVerificationOnResampledSamples(testCase)
 % A dead E1 disables both EOG comparisons. The delivered cardiac row
 % must pass through the same resampling map as the three HD outputs.
