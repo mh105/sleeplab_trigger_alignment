@@ -29,8 +29,10 @@ distinctive interval pattern. The pipeline compares that pattern between the
 two systems, excludes unsafe gaps, and uses every matched pulse in each
 continuous segment to estimate its clock offset and rate.
 
-One additional offset and linear drift align HD-EEG to the original clinical
-waveforms. The fit uses EOG or ECG evidence across the usable recording.
+One recording-wide offset and ordinary drift align HD-EEG to the original
+clinical waveforms. EOG or ECG can also establish temporary increases or
+decreases in drift. Each change requires fine local evidence and a check
+on the resampled signals. The public arguments stay the same.
 Each segment keeps its own trigger clock, even when amplifier restarts split
 the night. Short segments and segments without local physiological evidence
 use the same correction. The reports identify where timing is unconfirmed.
@@ -46,7 +48,7 @@ flowchart LR
     C --> E["Check shared 63/64<br/>trigger coverage"]
     D --> E
     E --> F["Match continuous segments<br/>or project a leading clock"]
-    F --> T["Measure EOG and ECG in each segment<br/>Fit one offset and drift on EDF time"]
+    F --> T["Measure EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
     T --> K["Check segments and ten time bins<br/>Check interruptions beyond paired triggers"]
     K --> G["Filter, resample and verify HD-EEG<br/>on the EDF clock"]
     G --> H["Place segments on the full EDF<br/>timeline and zero-fill gaps"]
@@ -692,13 +694,57 @@ is the first matched EDF pulse. For segment `i`,
 
 ```text
 T_i      = (edf_start_sample_i - edf_start_sample_1) / trigger_Fs
-delay(T) = A + B*T
+delay(T) = A + B*T + sum(delta_j * clip((T - start_j)/(end_j - start_j), 0, 1))
 ```
 
 Elapsed time includes true gaps. The ten equal time bins span the first
 usable start through the last usable end. Gaps remain empty and each segment
 contributes only windows within its own limits. All eligible pairs use the
 same EDF coordinates. No interpolation or filtering crosses an HD break.
+
+#### Detect and refine temporary rate changes
+
+The sum is empty for ordinary recordings. Each row of `recording_fit.zones`
+contains a start, end and signed extra delay in seconds. Its contribution
+increases or decreases linearly between the two times and persists through
+later segments. The ordinary slope resumes at the end. These boundaries
+never split a recording or cause padding.
+
+1. [Detect candidates](helper_functions/detect_drift_zones.m) separately
+   for each pair within each segment, even if a global fit might pass.
+   Compare detrended five-minute medians separated by six minutes on a
+   30 s grid. Require three observations per side and three consecutive
+   same-direction contrasts. The provisional minimum is 8 ms, raised for
+   noisy traces and unstable flanks. This scan can miss changes close to
+   segment edges or in sparse data. It never authorizes correction alone.
+2. [Remeasure candidates](helper_functions/refine_drift_zone.m) within
+   eight minutes on either side, clipped to usable segment bounds. Check
+   10 and 20 s windows separately. When the original segment has a reliable
+   ECG polarity, [measure individual QRS delays](helper_functions/measure_qrs_delays.m)
+   using EDF ECG II and native HD Lm − Rm. The search stays fixed at
+   ±90 ms around one local estimate, or around zero after resampling.
+   Reject clipping, ambiguous peaks, sign reversals and atypical shapes.
+3. [Compare a ramp, jump and line](helper_functions/fit_drift_zone.m) on
+   each time scale. Account for a finite window straddling a jump. Require
+   at least five interior measurements spanning the proposed change and
+   five on each flank. Refit both boundaries after withholding contiguous
+   blocks and excluding overlapping windows and padding. The ramp must
+   improve interior mean absolute error over both alternatives by more
+   than the larger of 0.4 ms and 15% of its own error. Require at most
+   5 ms spread in predicted delay across refits and 15 ms held-out
+   absolute p95. These local limits are provisional.
+4. [Compare the evidence](helper_functions/select_drift_evidence.m).
+   Prefer supported beat timing, then short windows. The observations
+   at different resolutions overlap and do not count as independent
+   evidence. Contradictory well-supported changes, unresolved jumps
+   and unsupported transitions stop the run for review.
+5. [Fit the common clock](helper_functions/fit_recording_drift.m) with
+   the validated boundaries fixed. Alternate the ordinary slope from the
+   original ten bins with signed increments from local flanks. Require
+   convergence within 0.1 ms, agreement with the local changes within 5 ms
+   and with the predicted boundary delays within 15 ms. Check the remaining
+   ordinary intervals for residual trends above 15 ms where supported.
+   Local observations never add votes to the recording-wide bins.
 
 [fit_physiology_alignment](helper_functions/fit_physiology_alignment.m)
 fits each signal pair separately. These provisional limits apply across the
@@ -712,7 +758,7 @@ usable recording.
    pairwise slope and median intercept. Refit with each bin withheld.
    The spread at either endpoint and in total change must stay within
    10 ms. Use zero drift if every estimated total change is within 5 ms.
-   Otherwise the sign must be stable. The fitted line must stay within
+   Otherwise the sign must be stable. The complete correction must stay within
    ±2.45 s of trigger time over the usable span, leaving a 50 ms margin
    inside the [correlation search](helper_functions/physiology_search_seconds.m).
 3. Require a pooled held-out 95th percentile absolute error of at most
@@ -721,8 +767,8 @@ usable recording.
    10 ms in total change. Prefer E1 − M2, then ECG, then bipolar EOG.
    Only one reference determines the correction.
 4. A neighboring heartbeat can give a strong ECG correlation peak. If the
-   absolute fitted ECG delay exceeds **1,000 ms** at either end of the usable
-   interval, require an agreeing E1 − M2 or E1 − E2 fit that passed the
+   absolute fitted ECG delay exceeds **1,000 ms** at a zone boundary or
+   either usable endpoint, require an agreeing E1 − M2 or E1 − E2 fit that passed the
    checks above. Individual EOG windows alone are insufficient. Without
    corroboration, Step 4 records `fit_physiology_alignment:ECGOnlyReviewRequired`,
    saves the diagnostic evidence and stops before export for human review.
@@ -790,6 +836,14 @@ recording-wide results.
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
 | `_delivered.csv` | Remeasured windows, with newly accepted or sign-inconsistent peaks excluded from confirmation |
 | `_delivered_interruptions.csv` | Leading-mode projection checks repeated on the confirmed waveform measurements |
+| `_zoneNN_delivery.csv` | Counts, medians, absolute p95 and status for each local delivery check |
+
+The recording MAT file includes `probes` with segment-local observations,
+rejected measurements, comparison models and boundary sensitivity ranges.
+`step4_6_drift_zoneNN.png` shows each candidate, including rejected ones.
+`step6_drift_zoneNN_delivery.png` compares an applied correction with the
+remeasured signal. The diagnostic time axis starts at the segment's first
+matched pulse. `recording_fit.zones` uses recording-wide EDF time.
 
 The range report records the segment start on the EDF clock, accepted
 and confirmed reference counts and the local `physiology_status`. A
@@ -818,7 +872,7 @@ Review the following files in `clinical` for each segment.
   quality, polarity and, after resampling, supported sample bounds and
   the segment's reference statistics.
 - `step4_4_segNN_physiology.png` shows the local measurements, trigger
-  residuals and the common line evaluated in local time.
+  residuals and the common clock evaluated in local time.
   `step4_5_recording_physiology.png` shows the whole night, residuals
   before and after resampling, the ten bins, trigger gaps, projected
   timing and any shortened check interval. Amber segments have no accepted
@@ -902,12 +956,14 @@ zero-based source position.
 
 ```text
 trigger_hd_rate = nominal_hd_Fs / (1 + d)
-source_position = trigger_hd_rate * ((a - c) + (1 + b)*t)
-effective_hd_Fs = trigger_hd_rate * (1 + b)
+source_position = trigger_hd_rate * (t + delay(T_i + t) - c)
+effective_hd_Fs = trigger_hd_rate * (1 + local_delay_slope)
 ```
 
-The combined HD-to-EDF elapsed-time ratio is `(1 + d) / (1 + b)`.
-The filters use `effective_hd_Fs`. This map applies to all HD rows. Clinical
+Outside a zone the local delay slope is `b`. Within a zone it is
+`b + delta_j/(end_j - start_j)`. The sample mapping must increase
+strictly. A single filter design covers the slowest and fastest rates
+in the segment. Only sample positions vary. This map applies to all HD rows. Clinical
 channels and trigger samples retain their EDF time coordinates.
 The helper asserts the target span is integral and verifies the output
 length for every segment. For direct helper calls with legacy segment
@@ -965,6 +1021,14 @@ with observations in the first and last fifths of the usable span. The
 absolute 95th percentile delay must be at most 15 ms. Regional checks
 repeat against zero delay. Leading mode repeats the projection checks on
 confirmed measurements. A failure stops export.
+
+For every applied change, [verify local delivery](helper_functions/verify_drift_zone.m)
+using the same pair, time scale and polarity. Verify the two-minute flanks,
+both boundary neighborhoods and the interior separately. Each requires
+80% confirmation, absolute p95 at most 15 ms and absolute median at most
+10 ms. The median residual must change by at most 5 ms between flanks.
+An unsupported or failed local check stops export even if the full-night
+95th percentile passes.
 
 ### 7. Concatenate segments and zero-fill the EDF timeline
 

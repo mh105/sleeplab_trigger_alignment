@@ -245,3 +245,28 @@ probes{2}.reason = "Gap";
 verifyError(testCase,@()fit_recording_drift(w,clock,probes), ...
     'fit_physiology_alignment:UnresolvedChange')
 end
+
+function testOverlappingProbeFlanksCountEachIncrementOnce(testCase)
+% The two disjoint transitions share much of their remeasurement data.
+% Both local flanks include part of the neighboring timing contribution.
+z = [2100 2160 .022;2480 2540 -.013];
+clock = struct('start_sec',0,'duration_sec',6000,'usable_sec',[0 6000]);
+model = struct('offset_sec',.35,'drift_sec_per_sec',7e-6,'zones',z);
+w = observations("ECG",0,0);
+w.segment = ones(height(w),1);
+w.delay_sec = physiology_delay(model,w.time_sec);
+t = (1500:3100)';
+p.before = table(t,physiology_delay(model,t),repmat("accepted",size(t)), ...
+    'VariableNames',{'time_sec','delay_sec','status'});
+p.candidate.segment = 1;
+p.status = "accepted";
+p.width_sec = .25;
+probes = cell(1,2);
+for j = 1:2
+    p.fit.zone = z(j,:);
+    p.fit.baseline = [.35+sum(z(1:j-1,3)),7e-6];
+    probes{j} = p;
+end
+fit = fit_recording_drift(w,clock,probes);
+verifyEqual(testCase,fit.zones,z,'AbsTol',1e-9)
+end

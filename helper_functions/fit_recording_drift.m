@@ -28,7 +28,12 @@ for pass = 1:5
         w = p.before(p.before.status=="accepted",:);
         u = p.fit.zone(1);
         v = p.fit.zone(2);
-        residual = w.delay_sec-fit.drift_sec_per_sec*w.time_sec;
+        % A neighboring zone may also lie inside this probe. Subtract its
+        % contribution using the previous pass, independent of update order.
+        other = fit;
+        other.zones(j,:) = [];
+        t = clock.start_sec(p.candidate.segment)+w.time_sec;
+        residual = w.delay_sec-physiology_delay(other,t);
         half = p.width_sec/2;
         zones(j,3) = median(residual(w.time_sec>v+half)) - median(residual(w.time_sec<u-half));
         if abs(zones(j,3)-p.fit.zone(3))>0.005 || sign(zones(j,3))~=sign(p.fit.zone(3))
@@ -66,7 +71,7 @@ for s = unique(w.segment)'
             continue
         end
         y = w.delay_sec(use);
-        [a,b] = find(triu(true(numel(t)),1));
+        [a,b] = find(triu(true(numel(t),numel(t)),1));
         change = median((y(b)-y(a))./(t(b)-t(a)))*(t(end)-t(1));
         fprintf('  Segment %d, ordinary interval %.1f to %.1f min, residual trend %+.2f ms\n', ...
             s,t(1)/60,t(end)/60,1000*change)

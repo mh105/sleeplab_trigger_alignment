@@ -6,6 +6,7 @@ function probe = select_drift_evidence(probe)
 pairs = ["ECG","EOG_M2","EOG_bipolar","ECG","EOG_M2","EOG_bipolar","ECG"];
 widths = [0.25 10 10 10 20 20 20];
 measurements = cell(size(pairs));
+results = cell(size(pairs));
 for i = 1:numel(pairs)
     if widths(i)<1
         w = probe.beats;
@@ -15,8 +16,22 @@ for i = 1:numel(pairs)
     end
     measurements{i} = w;
     accepted = w.status=="accepted";
-    models(i) = fit_drift_zone(w.time_sec(accepted),w.delay_sec(accepted),widths(i)); %#ok<AGROW>
+    model = fit_drift_zone(w.time_sec(accepted),w.delay_sec(accepted),widths(i));
+    if any(accepted) && abs(mean(sign(w.peak_r(accepted))))<0.8
+        model.status = "review";
+        model.reason = "Inconsistent polarity in local observations";
+    end
+    if model.status=="linear"
+        t = w.time_sec(accepted)-probe.candidate.center_sec;
+        if nnz(t < -180)<4 || nnz(t>180)<4 || ...
+                max(diff([-180;t(abs(t)<180);180]))>90
+            model.status = "review";
+            model.reason = "Insufficient coverage to dismiss the original contrast";
+        end
+    end
+    results{i} = model;
 end
+models = [results{:}];
 probe.models = models;
 probe.widths = widths;
 probe.pairs = pairs;
@@ -74,9 +89,17 @@ for i = 1:numel(models)
         if min(nnz(left),nnz(right))<4, continue, end
         residual = y-probe.fit.baseline(2)*t;
         jump = median(residual(right))-median(residual(left));
-        conflict = abs(jump-z(3))>0.0075 || ...
-            (widths(i)<probe.width_sec && pairs(i)==probe.pair && ...
-             other.status=="review" && isfinite(other.step(2)));
+        conflict = abs(jump-z(3))>0.0075;
+        % Equal flank levels do not establish agreement on the shape.
+        % Veto an unresolved jump or contradictory trend with real
+        % interior support, even if it comes from a different modality.
+        inner = t>edges(1)+widths(i)/2 & t<edges(2)-widths(i)/2;
+        if nnz(inner)>=5 && max(diff([edges(1);t(inner);edges(2)]))<=0.45*diff(edges)
+            unresolved = other.status=="review" && isfinite(other.step(2)) && ...
+                abs(other.step(2))>=0.005 && widths(i)<=probe.width_sec;
+            conflict = conflict || unresolved || ...
+                (probe.status=="accepted" && other.status=="linear" && abs(z(3))>0.005);
+        end
     end
     if conflict
         probe.status = "review";

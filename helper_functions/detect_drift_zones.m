@@ -23,10 +23,11 @@ candidates = sortrows(candidates,'center_sec');
 end
 
 function [center,change,lag] = scan(t,y)
-% Differences about ten minutes apart give an ordinary rate estimate even
-% when a change would bias a provisional recording-wide line.
+% Limit the baseline separation to an eighth of this segment. On a short
+% segment most ten-minute differences could span the very same change.
 center = []; change = []; lag = [];
-j = interp1(t,1:numel(t),t+600,'nearest',NaN);
+separation = min(600,(t(end)-t(1))/8);
+j = interp1(t,1:numel(t),t+separation,'nearest',NaN);
 i = find(isfinite(j) & j>(1:numel(t))');
 if isempty(i), return, end
 j = j(i);

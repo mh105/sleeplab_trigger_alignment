@@ -11,6 +11,10 @@ probe.polarity = polarity;
 for width = [10 20]
     w = measure_physiology_lags(segment,eeg,edf,header,signal_headers,signals, ...
         overrides,[],limits,width);
+    % A short probe cannot establish or change the segment-wide ECG sign.
+    if polarity==0
+        w.status(w.pair=="ECG" & w.status=="accepted") = "undecided polarity";
+    end
     probe.("windows"+width) = filter_ecg_polarity(w,polarity);
 end
 % Use a fixed lag throughout. An EOG-based candidate may have no usable
