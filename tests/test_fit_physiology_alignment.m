@@ -98,11 +98,12 @@ verifyError(testCase,@()fit_physiology_alignment(ecg,6000,1), ...
     'fit_physiology_alignment:PoorPrediction')
 end
 
-function testShortContradictionAndPolarityChange(testCase)
+function testSparseSecondaryDoesNotDetermineGlobalFit(testCase)
 eye = observations("EOG_M2",0.56,0.04);
 ecg = observations("ECG",0.30,0);
-verifyError(testCase,@()fit_physiology_alignment([eye;ecg(1:3,:)],6000,1), ...
-    'fit_physiology_alignment:InconsistentTiming')
+fit = fit_physiology_alignment([eye;ecg(1:3,:)],6000,[]);
+verifyEqual(testCase,fit.support,"EOG_M2")
+% Timing contradictions are checked on the original regional evidence.
 eye.peak_r(40:70) = -eye.peak_r(40:70);
 verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
     'fit_physiology_alignment:UnstablePolarity')
@@ -122,11 +123,14 @@ verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
     'fit_physiology_alignment:SearchLimit')
 end
 
-function testStepCannotMasqueradeAsSmallLinearDrift(testCase)
+function testFailedComparisonReportedAlongsideReliableReference(testCase)
 w = observations("ECG",0.56,0);
-w.delay_sec(51:end) = w.delay_sec(51:end) + 0.025;
-verifyError(testCase,@()fit_physiology_alignment(w,6000,1), ...
-    'fit_physiology_alignment:TimingJump')
+w.delay_sec = w.delay_sec + 0.025*(-1).^(1:100)';
+eog = observations("EOG_M2",0.56,0);
+fit = fit_physiology_alignment([eog;w],6000,[]);
+verifyEqual(testCase,fit.reference,"EOG_M2")
+verifyTrue(testCase,contains(fit.pair_status(3),"held-out error"))
+verifyTrue(testCase,all(isnan(fit.pair_models_sec(3,:))))
 end
 
 function testSmallUncertainDriftIsNotTreatedAsZero(testCase)

@@ -1,0 +1,10 @@
+function local = segment_physiology_timing(fit,clock,intervals)
+%SEGMENT_PHYSIOLOGY_TIMING Express the same line at each first paired pulse.
+% hd_sample_map composes these parameters with the local trigger fit once.
+local = repmat(struct('reference',fit.reference,'offset_sec',fit.offset_sec, ...
+    'drift_sec_per_sec',fit.drift_sec_per_sec,'usable_sec',[]),numel(clock.start_sec),1);
+for s = 1:numel(local)
+    local(s).offset_sec = fit.offset_sec + fit.drift_sec_per_sec*clock.start_sec(s);
+    local(s).usable_sec = intervals(s,:);
+end
+end

@@ -1,5 +1,7 @@
 function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec)
-%FIT_PHYSIOLOGY_ALIGNMENT Validate a single trigger segment independently.
+%FIT_PHYSIOLOGY_ALIGNMENT Fit one delay and drift on elapsed EDF time.
+% Pass [] as segment_i for recording-wide fitting. A segment number labels
+% standalone fits in diagnostics. Regional consistency is tested separately.
 % USABLE_SEC defaults to [0 duration_sec]. Supply windows from the usable
 % interval with times still relative to the first matched trigger.
 % Delay = offset_sec + drift_sec_per_sec * seconds from that trigger.
@@ -10,6 +12,10 @@ function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usa
 %
 % The following limits are provisional timing tolerances for this pipeline.
 % Stability under block deletion is a diagnostic, not a confidence interval.
+label = 'Recording';
+if ~isempty(segment_i)
+    label = sprintf('Segment %d',segment_i);
+end
 limits.min_windows = 20;
 limits.min_bins = 8;            % out of 10, including both ends
 limits.min_per_bin = 2;
@@ -26,23 +32,25 @@ model = nan(3,2);
 cv95 = nan(3,1);
 counts = zeros(3,1);
 bin_counts = zeros(3,1);
+pair_status = repmat("insufficient coverage",3,1);
+first_failure = [];
 assert(isscalar(duration_sec) && isfinite(duration_sec) && duration_sec > 0, ...
     'fit_physiology_alignment:InvalidDuration', ...
-    'Segment %d has invalid duration.',segment_i)
+    '%s has invalid duration.',label)
 if nargin < 4
     usable_sec = [0 duration_sec];
 end
 assert(isnumeric(usable_sec) && isreal(usable_sec) && isequal(size(usable_sec),[1 2]) && ...
     0 <= usable_sec(1) && usable_sec(1) < usable_sec(2) && usable_sec(2) <= duration_sec, ...
     'fit_physiology_alignment:InvalidRange', ...
-    'Segment %d requires increasing usable limits within its duration.',segment_i)
+    '%s requires increasing usable limits within its duration.',label)
 usable_sec = double(usable_sec);
 assert(all(windows.time_sec >= usable_sec(1) & windows.time_sec <= usable_sec(2)), ...
     'fit_physiology_alignment:WindowOutsideRange', ...
-    'Segment %d includes windows outside the usable interval.',segment_i)
+    '%s includes windows outside the usable interval.',label)
 usable_duration = diff(usable_sec);
-fprintf('\nPhysiology timing for segment %d (usable %.2f to %.2f of %.2f minutes)\n', ...
-    segment_i,usable_sec(1)/60,usable_sec(2)/60,duration_sec/60)
+fprintf('\nPhysiology timing for %s (usable %.2f to %.2f of %.2f minutes)\n', ...
+    label,usable_sec(1)/60,usable_sec(2)/60,duration_sec/60)
 for p = 1:numel(pairs)
     subset = windows(good & windows.pair == pairs(p),:);
     counts(p) = height(subset);
@@ -58,25 +66,48 @@ for p = 1:numel(pairs)
         fprintf(' (insufficient coverage)\n')
         continue
     end
-    if abs(mean(sign(subset.peak_r))) < 0.8
-        error('fit_physiology_alignment:UnstablePolarity', ...
-            'Segment %d has inconsistent %s peak polarity.',segment_i,pairs(p))
+    try
+        % ECG polarity is chosen within each trigger segment. A consistent
+        % change of sign across a restart need not change the peak delay.
+        polarity = sign(subset.peak_r);
+        if pairs(p) == "ECG" && ismember('segment',subset.Properties.VariableNames)
+            consistency = sum(abs(accumarray(subset.segment,polarity)))/height(subset);
+        else
+            consistency = abs(mean(polarity));
+        end
+        assert(consistency >= 0.8,'fit_physiology_alignment:UnstablePolarity', ...
+            '%s has inconsistent %s peak polarity.',label,pairs(p))
+        [model(p,:),cv95(p)] = validate_fit(t,y,bin,limits,label,pairs(p));
+    catch exception
+        if ~startsWith(exception.identifier,'fit_physiology_alignment:')
+            rethrow(exception)
+        end
+        if isempty(first_failure)
+            first_failure = exception;
+        end
+        pair_status(p) = string(exception.message);
+        fprintf(' (rejected comparison)\n')
+        warning(exception.identifier,'%s',exception.message)
+        continue
     end
-    [model(p,:),cv95(p)] = validate_fit(t,y,bin,limits,segment_i,pairs(p));
+    pair_status(p) = "eligible";
     fprintf(', offset at usable start %+.2f ms, change %+.2f ms, held-out p95 %.2f ms\n', ...
         1000*model(p,1),1000*model(p,2),1000*cv95(p))
 end
 
-% Use one consistent reference throughout the segment. Prefer Step 9 EOG
+% Use one consistent reference throughout the recording. Prefer Step 9 EOG
 % when available. If the mastoid reference fails, use ECG before relying
 % on the mastoid-free EOG surrogate alone.
 eligible = find(isfinite(model(:,1)));
 if isempty(eligible)
+    if ~isempty(first_failure)
+        throw(first_failure)
+    end
     error('fit_physiology_alignment:InsufficientCoverage', ...
-        ['Segment %d lacks well-distributed physiological evidence. ' ...
+        ['%s lacks well-distributed physiological evidence. ' ...
          'Accepted windows: EOG-M2 %d, bipolar EOG %d, ECG %d. ' ...
          'Require at least %d windows and both ends of the usable interval.'], ...
-        segment_i,counts(1),counts(2),counts(3),limits.min_windows)
+        label,counts(1),counts(2),counts(3),limits.min_windows)
 end
 priority = [1 3 2];
 primary = priority(find(ismember(priority,eligible),1));
@@ -90,51 +121,24 @@ ends = [fits(:,1),sum(fits,2)];
 if any(max(ends,[],1)-min(ends,[],1) > limits.agreement) || ...
         max(fits(:,2))-min(fits(:,2)) > limits.stability
     error('fit_physiology_alignment:ConflictingEstimates', ...
-        'Segment %d has conflicting endpoint delays or drifts across %s.', ...
-        segment_i,strjoin(pairs(eligible),', '))
+        '%s has conflicting endpoint delays or drifts across %s.', ...
+        label,strjoin(pairs(eligible),', '))
 end
 
-% A short, credible contradictory run can be missed by a global percentile,
-% even when this particular pair lacks the coverage for its own full fit.
-for p = 1:numel(pairs)
-    part = sortrows(windows(good & windows.pair == pairs(p),:),'time_sec');
-    residual = part.delay_sec - (offset+drift*part.time_sec);
-    % An affine fit can turn a step into small residuals on opposite
-    % sides of zero. Test the jump itself using adjacent groups of three
-    % observations. Do not compare across long unobserved intervals.
-    if height(part) >= 6
-        local = movmedian(residual,3,'Endpoints','discard');
-        jumps = abs(local(4:end)-local(1:end-3));
-        span = part.time_sec(6:end)-part.time_sec(1:end-5);
-        jump = find(jumps > limits.agreement & span <= 480,1);
-        if ~isempty(jump)
-            error('fit_physiology_alignment:TimingJump', ...
-                'Segment %d %s delay jumps by %.1f ms near %.1f s.', ...
-                segment_i,pairs(p),1000*jumps(jump),part.time_sec(jump+2))
-        end
-    end
-    far = abs(residual) > limits.agreement;
-    sustained = far(1:end-2) & far(2:end-1) & far(3:end) & ...
-        (part.time_sec(3:end)-part.time_sec(1:end-2) <= 180);
-    if any(sustained) || (nnz(far) >= 3 && mean(far) > 0.1)
-        error('fit_physiology_alignment:InconsistentTiming', ...
-            'Segment %d has sustained %s disagreement with the %s fit.', ...
-            segment_i,pairs(p),pairs(primary))
-    end
-end
 timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usable_sec, ...
     'reference',pairs(primary),'support',pairs(eligible), ...
     'pair_names',pairs,'populated_bins',bin_counts, ...
-    'accepted_counts',counts,'held_out_p95_sec',cv95,'pair_models_sec',model);
+    'accepted_counts',counts,'pair_status',pair_status, ...
+    'held_out_p95_sec',cv95,'pair_models_sec',model);
 fprintf('  Selected %s, advance %+.2f ms at first trigger, drift %+.3f ppm\n', ...
     timing.reference,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
 if ~ismember(3,eligible) || isscalar(eligible)
-    fprintf('  Segment %d has support from only one modality (%s).\n', ...
-        segment_i,strjoin(pairs(eligible),', '))
+    fprintf('  %s has support from only one modality (%s).\n', ...
+        label,strjoin(pairs(eligible),', '))
 end
 end
 
-function [line,p95] = validate_fit(t,y,bin,limits,segment_i,pair)
+function [line,p95] = validate_fit(t,y,bin,limits,label,pair)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
 x = arrayfun(@(k) median(t(bin==k)),blocks);
@@ -149,8 +153,8 @@ predictions = [line;folds];
 predictions(:,3) = sum(predictions,2);
 if any(max(predictions,[],1)-min(predictions,[],1) > limits.stability)
     error('fit_physiology_alignment:UnstableTiming', ...
-        'Segment %d %s offset or drift changes by over %.1f ms under block deletion.', ...
-        segment_i,pair,limits.stability*1000)
+        '%s %s offset or drift changes by over %.1f ms under block deletion.', ...
+        label,pair,limits.stability*1000)
 end
 if all(abs(predictions(:,2)) <= limits.negligible)
     % A tightly bounded zero drift is a meaningful estimate.
@@ -160,20 +164,20 @@ if all(abs(predictions(:,2)) <= limits.negligible)
     end
 elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
     error('fit_physiology_alignment:AmbiguousDrift', ...
-        'Segment %d %s cannot distinguish drift from zero within %.1f ms.', ...
-        segment_i,pair,limits.negligible*1000)
+        '%s %s cannot distinguish drift from zero within %.1f ms.', ...
+        label,pair,limits.negligible*1000)
 end
 if max(abs([line(1),sum(line)])) > limits.search_margin
     error('fit_physiology_alignment:SearchLimit', ...
-        'Segment %d %s delay approaches the lag search boundary.',segment_i,pair)
+        '%s %s delay approaches the lag search boundary.',label,pair)
 end
 [~,index] = ismember(bin,blocks);
 errors = sort(abs(y-folds(index,1)-folds(index,2).*t));
 p95 = errors(ceil(0.95*numel(errors)));
 if p95 > limits.prediction
     error('fit_physiology_alignment:PoorPrediction', ...
-        'Segment %d %s held-out error %.1f ms exceeds %.1f ms.', ...
-        segment_i,pair,1000*p95,1000*limits.prediction)
+        '%s %s held-out error %.1f ms exceeds %.1f ms.', ...
+        label,pair,1000*p95,1000*limits.prediction)
 end
 end
 
