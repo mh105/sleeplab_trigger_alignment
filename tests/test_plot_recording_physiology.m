@@ -1,0 +1,86 @@
+function tests = test_plot_recording_physiology
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(testCase)
+addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
+testCase.addTeardown(@set,groot,'defaultFigureVisible',get(groot,'defaultFigureVisible'))
+set(groot,'defaultFigureVisible','off')
+end
+
+function testGlobalTimeKeepsGapsAndShowsDeliveredDelays(testCase)
+[windows,timing,segments] = example_data();
+after = windows;
+after.delay_sec = [0.003; 0.7; -0.001; 0.8];
+after.status(4) = "unconfirmed";
+h = plot_recording_physiology(windows,timing,segments,after,[]);
+testCase.addTeardown(@delete,h)
+fit = findall(h,'Type','line','DisplayName','Recording-wide fit');
+verifyEqual(testCase,fit.XData,[0 2])
+verifyEqual(testCase,fit.YData,[500 572],'AbsTol',1e-10)
+residual = findall(h,'Tag','recording_residual');
+ecg = findall(residual,'DisplayName','ECG II');
+verifyEqual(testCase,ecg.XData,[0.25 1.5 1.75])
+verifyEqual(testCase,ecg.YData,[1 -2 2],'AbsTol',1e-10)
+delivered = findall(h,'Tag','recording_delivered');
+confirmed = findall(delivered,'DisplayName','ECG II');
+verifyEqual(testCase,confirmed.XData,[0.25 1.5])
+verifyEqual(testCase,confirmed.YData,[3 -1],'AbsTol',1e-10)
+coverage = findall(h,'Tag','recording_coverage');
+verifyEqual(testCase,coverage.XLim,[0 2])
+strips = findall(coverage,'Tag','segment_strip');
+verifyNumElements(testCase,strips,3)
+colors = vertcat(strips.FaceColor);
+verifyEqual(testCase,colors(1,:),colors(3,:))
+verifyNotEqual(testCase,colors(1,:),colors(2,:))
+boundaries = findall(coverage,'Tag','segment_boundary');
+verifyEqual(testCase,sort([boundaries.Value]),[0.5 0.625 0.75 1])
+xlim(delivered,[0.5 1.75])
+verifyEqual(testCase,residual.XLim,[0.5 1.75])
+end
+
+function testUsableLimitsAndNoDeliveryPanel(testCase)
+[windows,timing,segments] = example_data();
+segments.usable_start_sec = [180; 0; 0];
+segments.usable_end_sec = [1800; 450; 2160];
+timing.usable_sec = [180 5760];
+h = plot_recording_physiology(windows(1:3,:),timing,segments,[],[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Tag','recording_delay');
+verifyEqual(testCase,ax.XLim,[0 2])
+fit = findall(ax,'DisplayName','Recording-wide fit');
+verifyEqual(testCase,fit.XData,[0.05 1.6],'AbsTol',1e-10)
+projection = findall(ax,'DisplayName','Extrapolated outside checks');
+verifyEqual(testCase,projection.XData([1 2 4 5]),[0 0.05 1.6 2],'AbsTol',1e-10)
+verifyTrue(testCase,isnan(projection.XData(3)))
+cuts = findall(ax,'Tag','usable_limit');
+verifyEqual(testCase,sort([cuts.Value]),fit.XData)
+verifyEmpty(testCase,findall(h,'Tag','recording_delivered'))
+end
+
+function testLeadingFailurePreservesLastMeasuredTrigger(testCase)
+[windows,~,segments] = example_data();
+segments = segments(1,:);
+segments.last_pair_sec = 960;
+failure = MException('example:FitRejected','Insufficient physiological evidence.');
+h = plot_recording_physiology(windows([],:),[],segments,[],failure);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'REJECTED')))
+verifyTrue(testCase,any(contains(string(layout.Title.String),failure.message)))
+verifyEmpty(testCase,findall(h,'Tag','recording_residual'))
+delay = findall(h,'Tag','recording_delay');
+verifyEqual(testCase,delay.XLim,[0 30])
+last = findall(delay,'Tag','last_pair');
+verifyEqual(testCase,last.Value,16)
+end
+
+function [windows,timing,segments] = example_data()
+segments = table([0;2250;3600],[1800;450;3600],[1800;450;3600], ...
+    'VariableNames',{'start_sec','edf_duration_sec','last_pair_sec'});
+windows = table([1;2;3;3],[900;2400;5400;6300],repmat("ECG",4,1), ...
+    [0.510;1.6;0.552;0.565],["accepted";"weak";"accepted";"accepted"], ...
+    'VariableNames',{'segment','time_sec','pair','delay_sec','status'});
+timing = struct('reference',"ECG",'offset_sec',0.5,'drift_sec_per_sec',1e-5, ...
+    'usable_sec',[0 7200]);
+end

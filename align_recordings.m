@@ -276,6 +276,8 @@ end
 writetable(range_report,range_file)
 save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals')
 if ~isempty(failure)
+    h = plot_recording_physiology(pooled,recording_fit,range_report,[],failure);
+    save_and_track_alignment_figure(h,clinical_directory,subject_code,4,'5_recording_physiology');
     throw(failure)
 end
 mark_step_done(4);
@@ -359,6 +361,9 @@ for s = 1:n_segments
 end
 writetable(range_report,range_file)
 save([recording_base '.mat'],'delivery','delivered_regions','failure','-append')
+h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure);
+figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+    subject_code,4,'5_recording_physiology');
 if ~isempty(failure)
     throw(failure)
 end

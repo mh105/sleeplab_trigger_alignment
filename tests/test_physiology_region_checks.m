@@ -15,11 +15,16 @@ w.segment(:) = 2;
 w.segment(w.time_sec >= 14670) = 4;
 w.segment(w.time_sec >= 15480) = 5;
 w.delay_sec(w.segment==4) = w.delay_sec(w.segment==4)+1;
+% Verify the blind spot in the pooled statistic using the actual fitter.
+w.peak_r = -0.6*ones(height(w),1);
+fit = fit_physiology_alignment(w,30000,[],fit.usable_sec);
+verifyLessThan(testCase,fit.held_out_p95_sec(3),0.015)
 [r,failure] = physiology_region_checks(w,fit,5);
 verifyEqual(testCase,failure.identifier,'physiology_region_checks:InconsistentTiming')
 verifyEqual(testCase,r.status(1:5),["unobserved";"consistent";"unobserved";"conflict";"consistent"])
 verifyEqual(testCase,r.n(4),5)
-verifyEqual(testCase,r.median_sec(4),1,'AbsTol',1e-10)
+verifyEqual(testCase,r.median_sec(4),1,'AbsTol',0.001)
+verifyEqual(testCase,r.holdout_median_sec(4),1,'AbsTol',1e-10)
 verifyTrue(testCase,isnan(r.change_sec(4)))
 verifyTrue(testCase,all(isnan(r.median_sec([1 3]))))
 verifyEqual(testCase,height(r),15)
@@ -30,6 +35,9 @@ t = (30:60:29999)';
 [w,fit] = measurements(7500+t([1:200 203:5:248 251:end]));
 fit.usable_sec = [7500 37500];
 w.delay_sec(201:210) = w.delay_sec(201:210) + linspace(-.05,.05,10)';
+w.peak_r = -0.6*ones(height(w),1);
+fit = fit_physiology_alignment(w,37500,[],fit.usable_sec);
+verifyLessThan(testCase,fit.held_out_p95_sec(3),0.015)
 [r,failure] = physiology_region_checks(w,fit,1);
 verifyNotEmpty(testCase,failure)
 bin = r(r.kind == "bin" & r.index == 5,:);

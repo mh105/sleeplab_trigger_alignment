@@ -9,6 +9,7 @@ function h = plot_physiology_alignment(windows, timing, duration_sec, ...
 %   fitted EDF time (residual_sec). Show these even if physiology fails.
 %   USABLE_SEC limits the displayed fit without cropping trigger residuals.
 %   CHECKS shows local steps, including brackets across missing evidence.
+%   The recording-wide line is expressed in segment-local time.
 
 if nargin < 6
     usable_sec = [0 duration_sec];
@@ -44,8 +45,12 @@ if has_fit
     title(residual, 'Physiology residual   |   Measured HD delay minus the selected fit')
     ylabel(residual, 'Residual (ms)')
     endpoints = timing.offset_sec + timing.drift_sec_per_sec*usable_sec;
-    summary = sprintf('Segment %d   |   %s fit   |   Start %+.2f ms   |   Change %+.2f ms', ...
-        segment_i, names(pairs == timing.reference), 1000*endpoints(1), ...
+    source = names(pairs == timing.reference) + " recording-wide fit";
+    if isempty(windows) || ~any(windows.status == "accepted" & windows.pair == timing.reference)
+        source = source + " (projected)";
+    end
+    summary = sprintf('Segment %d   |   %s   |   Start %+.2f ms   |   Change %+.2f ms', ...
+        segment_i, source, 1000*endpoints(1), ...
         1000*diff(endpoints));
     panels = [delay residual];
 else
@@ -84,9 +89,9 @@ if has_checks
         plot(steps, (rows.before_sec+rows.after_sec)/(2*unit), ...
             1000*rows.step_sec,'.','Color',colors(p,:),'MarkerSize',9)
     end
-    yline(steps,[-15 15],'--','Color',[0.7 0.2 0.1])
+    yline(steps,[-50 50],'--','Color',[0.7 0.2 0.1])
     ylabel(steps,'Step (ms)')
-    title(steps,'Local delay changes across neighboring windows and gaps   |   Dashed limits at ±15 ms')
+    title(steps,'Projected interval and transition   |   Minimum step threshold ±50 ms')
     set(steps,'Tag','physiology_steps')
     panels = [panels steps];
     for k = find(checks.is_failure)'

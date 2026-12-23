@@ -68,6 +68,48 @@ verifyEqual(testCase,regions.holdout_median_sec(2),0.009,'AbsTol',1e-10)
 verifyTrue(testCase,all(isfinite(regions.holdout_median_sec(4:end))))
 end
 
+function testProjectedSamplesSurviveResamplingButRealGapsStayEmpty(testCase)
+% The EDF contains two 90 s interruptions. HD lost different amounts of
+% time at those restarts. Only the middle segment has usable physiology.
+duration = [180;3540;180];
+edf_start = [0;270;3900];
+hd_start = edf_start-[0;0.620;1.620];
+c = [0.003;-0.005;0.007];
+d = 1e-6*[10;12;9];
+seg = table(1+128*edf_start,1+128*(edf_start+duration),duration, ...
+    1+round(500*hd_start),1+round(500*(hd_start+duration)),duration,c,d, ...
+    'VariableNames',{'edf_start_sample','edf_end_sample','edf_duration_sec', ...
+    'eeg_start_sample','eeg_end_sample','eeg_duration_sec', ...
+    'trigger_intercept_sec','trigger_drift_sec_per_sec'});
+limits = [zeros(3,1) duration];
+empty = samples(0,0,1);
+local = {empty;samples(3540,270,1);empty};
+[w,clock] = recording_physiology_windows(local,seg,128,limits);
+fit = fit_physiology_alignment(w,clock.duration_sec,[],clock.usable_sec);
+correction = segment_physiology_timing(fit,clock,limits);
+data = cell(3,1);
+for s = 1:3
+    t = (0:duration(s)*500)/500;
+    clinical = (c(s)+(1+d(s))*t-0.56-8e-6*edf_start(s))/(1+8e-6);
+    data{s} = sin(2*pi*10*clinical);
+end
+edf = struct('Fs',256,'trigger_Fs',128,'DC_trace',zeros(1,4100*128));
+[out,~,valid] = resample_eeg_segments(data,seg,edf,{'C3'},false,correction);
+[aligned,mask] = concatenate_eeg_segments(out,seg,edf,{'C3'},valid);
+verifyEqual(testCase,usable_edf_mask(mask,seg,edf,limits),mask)
+for s = 1:3
+    t = (80*256:100*256)/256;
+    at = 1+(edf_start(s)+t)*256;
+    verifyTrue(testCase,all(mask(at)))
+    verifyEqual(testCase,aligned(at),sin(2*pi*10*t),'AbsTol',5e-4)
+end
+for start = [180 3810]
+    gap = (start*256+1):((start+90)*256);
+    verifyFalse(testCase,any(mask(gap)))
+    verifyEqual(testCase,nnz(aligned(gap)),0)
+end
+end
+
 function w = samples(duration,start,polarity)
 time_sec = (30:60:duration)';
 pair = repmat("ECG",size(time_sec));
