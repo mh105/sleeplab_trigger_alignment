@@ -3,6 +3,7 @@ function filtered_eeg_data = apply_eeg_highpass_filter( ...
 %APPLY_EEG_HIGHPASS_FILTER Apply the alignment high-pass to EEG channels.
 %   Input rows are channels and columns are samples. The zero-phase filter
 %   has an 80-dB stopband at 0.15 Hz and a 0.30-Hz passband edge.
+%   SAMPLING_RATE may contain all local HD sample rates on the EDF clock.
 
 if nargin < 3
     progress_callback = [];
@@ -15,8 +16,10 @@ final_stopband_attenuation_dB = 80;
 
 % FILTFILT squares the one-pass magnitude response, thereby doubling its
 % attenuation in dB. Design each pass for half of the final specification.
-normalized_passband = passband_Hz / (sampling_rate / 2);
-normalized_stopband = stopband_Hz / (sampling_rate / 2);
+% A single input-grid filter avoids transients at changes in drift. Use
+% the smallest normalized passband edge and largest stopband edge.
+normalized_passband = passband_Hz / (max(sampling_rate) / 2);
+normalized_stopband = stopband_Hz / (min(sampling_rate) / 2);
 [filter_order, normalized_cutoff] = buttord( ...
     normalized_passband, normalized_stopband, ...
     final_passband_loss_dB / 2, ...

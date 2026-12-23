@@ -1,0 +1,96 @@
+function h = plot_drift_zone(probe,timing,issue)
+%PLOT_DRIFT_ZONE Inspect local alternatives and the actual delivered delays.
+h = figure('Color','w');
+delivered = isfield(probe,'delivered');
+layout = tiledlayout(h,4+2*delivered,1,'TileSpacing','compact','Padding','compact');
+fit = probe.fit;
+z = fit.zone;
+limits = probe.interval_sec;
+label = sprintf('Segment %d   |   %s   |   %s',probe.candidate.segment,probe.pair,probe.reason);
+if delivered
+    if isempty(issue)
+        label = [label '   |   Delivery verified'];
+    else
+        label = [label '   |   DELIVERY REJECTED'];
+    end
+end
+title(layout,label,'Interpreter','none','FontSize',15)
+ax = nexttile(layout,[3 1]);
+hold(ax,'on')
+w = probe.before;
+good = w.status=="accepted";
+source = sprintf('%g s estimates',probe.width_sec);
+if probe.width_sec<1, source = 'Individual QRS delays'; end
+if probe.status=="accepted"
+    % Zoom around both knots without letting isolated bad beats erase
+    % the local time scale. Mark observations beyond the vertical limits.
+    margin = max(90,(z(2)-z(1))/2);
+    limits = [max(limits(1),z(1)-margin) min(limits(2),z(2)+margin)];
+    levels = 1000*(fit.baseline(1)+fit.baseline(2)*limits+[0 z(3)]);
+    pad = max(10,abs(diff(levels))/3);
+    bounds = [min(levels)-pad max(levels)+pad];
+    ylim(ax,bounds)
+    out = good & (w.delay_sec*1000<bounds(1) | w.delay_sec*1000>bounds(2));
+    for edge = 1:2
+        upward = edge==2;
+        marker = 'v^';
+        rows = out & ((w.delay_sec*1000>bounds(2))==upward);
+        plot(ax,w.time_sec(rows)/60,repmat(bounds(edge),nnz(rows),1),marker(edge), ...
+            'Color',[.45 .45 .45],'HandleVisibility','off')
+    end
+    good = good & ~out;
+end
+plot(ax,w.time_sec(good)/60,w.delay_sec(good)*1000,'.','Color',[.08 .44 .73], ...
+    'DisplayName',source,'MarkerSize',10)
+if all(isfinite(z)) && z(2)>z(1)
+    local = struct('offset_sec',fit.baseline(1),'drift_sec_per_sec',fit.baseline(2),'zones',z);
+    t = physiology_knots(local,limits);
+    plot(ax,t/60,1000*physiology_delay(local,t),'-','LineWidth',2,'Color',[.84 .3 .04], ...
+        'DisplayName','Local ramp')
+    t = [limits(1) fit.step(1) fit.step(1) limits(2)];
+    y = fit.step_baseline(1)+fit.step_baseline(2)*t+[0 0 1 1]*fit.step(2);
+    plot(ax,t/60,1000*y,'--','LineWidth',1.5,'Color',[.3 .3 .3],'DisplayName','Alternative jump')
+    if ~isempty(timing)
+        t = physiology_knots(timing,limits);
+        plot(ax,t/60,1000*physiology_delay(timing,t),'-','Color',[.02 .53 .38], ...
+            'LineWidth',1.8,'DisplayName','Applied model')
+    end
+    title(ax,sprintf('Local change %+.2f ms over %.1f s   |   Prediction spread %.2f ms', ...
+        1000*z(3),z(2)-z(1),1000*fit.spread_sec))
+end
+legend(ax,'Location','northoutside','Orientation','horizontal','Box','off')
+ylabel(ax,'HD delay (ms)')
+axes_list = ax;
+ax = nexttile(layout);
+hold(ax,'on')
+series = {probe.windows20,probe.windows10,probe.beats};
+for i = 1:3
+    w = series{i};
+    if i<3, w = w(w.pair==probe.pair,:); end
+    good = w.status=="accepted";
+    plot(ax,w.time_sec(~good)/60,i*ones(nnz(~good),1),'x','Color',[.65 .65 .65])
+    plot(ax,w.time_sec(good)/60,i*ones(nnz(good),1),'|','Color',[.08 .44 .73])
+end
+yticks(ax,1:3)
+yticklabels(ax,{'20 s','10 s','ECG beats'})
+ylim(ax,[.5 3.5])
+title(ax,'Gray crosses show excluded estimates   |   Triangles mark off-scale delays')
+axes_list(end+1) = ax;
+if delivered
+    ax = nexttile(layout,[2 1]);
+    w = probe.confirmed;
+    plot(ax,w.time_sec/60,1000*w.delay_sec,'.','Color',[.02 .53 .38])
+    yline(ax,0)
+    yline(ax,[-15 15],'--')
+    ylabel(ax,'Residual (ms)')
+    title(ax,'Confirmed delays after resampling   |   Dashed lines at ±15 ms')
+    axes_list(end+1) = ax;
+end
+for ax = axes_list
+    if all(isfinite(z)), xline(ax,z(1:2)/60,':','HandleVisibility','off'); end
+    grid(ax,'on')
+    xlim(ax,limits/60)
+end
+xlabel(axes_list(end),'Minutes since first matched EDF trigger in this segment')
+linkaxes(axes_list,'x')
+end

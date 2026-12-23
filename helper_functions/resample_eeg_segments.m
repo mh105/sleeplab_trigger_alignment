@@ -20,8 +20,9 @@ function [resampled_eeg_segment_data, sanity_figure_handles, valid_ranges] = ...
 %   vectors indexed by segment.
 %   Optional TIMING has one struct per segment. At clinical EDF time t
 %   in seconds since the segment start, sample the trigger-aligned HD
-%   signal at offset_sec + (1 + drift_sec_per_sec) * t. A positive
-%   offset advances HD. Without TIMING the trigger mapping is unchanged.
+%   signal at t + physiology_delay(timing, t). Optional ZONES contain
+%   [start_sec end_sec delta_sec] on that local clock. A positive delay
+%   advances HD. Without TIMING the trigger mapping is unchanged.
 %   VALID_RANGES gives the one-based inclusive local scalp sample bounds
 %   [first last] for each segment. Columns outside these bounds remain
 %   zero and must be excluded from the matched mask in Step 7.
@@ -106,15 +107,21 @@ for segment_i = 1:n_segments
         segment_i)
     expected_sample_count = round(target_sample_span) + 1;
 
-    % Determine support only after composing both fits. The fitted line
+    % Determine support only after composing both fits. The fitted clock
     % need not cross either endpoint, even without physiology enabled.
-    [source_offset, effective_hd_eeg_Fs] = hd_sample_map( ...
+    [source_offset, effective_hd_eeg_Fs, knots] = hd_sample_map( ...
         matched_segments(segment_i,:), edf_duration_sec, timing(segment_i));
     fprintf(['  Segment %d HD lookup from first matched sample: ' ...
-        '%+.6f samples at EDF segment start, %.9f samples per EDF second.\n'], ...
-        segment_i,source_offset,effective_hd_eeg_Fs)
+        '%+.6f samples at EDF segment start, '],segment_i,source_offset)
+    if ~isempty(knots)
+        effective_hd_eeg_Fs = diff(knots(:,2)) ./ diff(knots(:,1));
+        fprintf('%.9f to %.9f samples per EDF second.\n', ...
+            min(effective_hd_eeg_Fs),max(effective_hd_eeg_Fs))
+    else
+        fprintf('%.9f samples per EDF second.\n',effective_hd_eeg_Fs)
+    end
     valid_range = supported_range(source_offset, effective_hd_eeg_Fs, ...
-        eeg_sample_span, edf_Fs, expected_sample_count, segment_i);
+        eeg_sample_span, edf_Fs, expected_sample_count, segment_i, knots);
     valid_ranges(segment_i, :) = valid_range;
     if valid_range(1) > 1 || valid_range(2) < expected_sample_count
         fprintf(['  Segment %d: masking %d leading and %d trailing ' ...
@@ -147,7 +154,7 @@ for segment_i = 1:n_segments
     resampled_segment = resample_with_antialiasing_kaiser_sinc( ...
         processed_eeg_segment, eeg_sample_span, ...
         round(target_sample_span), effective_hd_eeg_Fs, edf_Fs, ...
-        source_offset, valid_range, segment_i, n_segments);
+        source_offset, valid_range, segment_i, n_segments, knots);
 
     assert(size(resampled_segment, 2) == expected_sample_count, ...
         'resample_eeg_segments:UnexpectedResampledLength', ...
@@ -169,19 +176,18 @@ for segment_i = 1:n_segments
             first_output_plot_sample + trace_sample_span;
         trace_start_sec = first_output_plot_sample / edf_Fs;
         trace_end_sec = last_output_plot_sample / edf_Fs;
-        first_input_plot_sample = max(0, floor( ...
-            source_offset + trace_start_sec * effective_hd_eeg_Fs));
-        last_input_plot_sample = min(eeg_sample_span, ceil( ...
-            source_offset + trace_end_sec * effective_hd_eeg_Fs));
+        plot_bounds = source_samples([first_output_plot_sample last_output_plot_sample], ...
+            source_offset, effective_hd_eeg_Fs, edf_Fs, knots);
+        first_input_plot_sample = max(0, floor(plot_bounds(1)));
+        last_input_plot_sample = min(eeg_sample_span, ceil(plot_bounds(2)));
         % Apply the same Kaiser anti-aliasing response on the unchanged
         % input grid so the trace comparison isolates resampling effects.
         antialiased_eeg_segment = apply_antialiasing_filter( ...
             processed_eeg_segment, eeg_sample_span, ...
             first_input_plot_sample, last_input_plot_sample, ...
             effective_hd_eeg_Fs, edf_Fs);
-        input_time_sec = ...
-            ((first_input_plot_sample:last_input_plot_sample)' - source_offset) / ...
-            effective_hd_eeg_Fs;
+        input_time_sec = edf_seconds((first_input_plot_sample:last_input_plot_sample)', ...
+            source_offset, effective_hd_eeg_Fs, knots);
         [sanity_figure_handles.trace(segment_i), ...
             sanity_figure_handles.spectrum(segment_i)] = ...
             plot_resampling_sanity_checks( ...
@@ -205,15 +211,33 @@ end
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 % ADDITIONAL HELPER FUNCTIONS
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+function pos = source_samples(output_index, source_offset, hd_rate, edf_Fs, knots)
+if isempty(knots)
+    pos = source_offset + output_index * hd_rate / edf_Fs;
+else
+    % Only the clock is interpolated here. The signal is sampled once.
+    pos = interp1(knots(:,1), knots(:,2), output_index / edf_Fs, 'linear');
+end
+end
+
+function t = edf_seconds(source_index, source_offset, hd_rate, knots)
+if isempty(knots)
+    t = (source_index - source_offset) / hd_rate;
+else
+    % Out-of-segment times are clipped below when computing support.
+    t = interp1(knots(:,2), knots(:,1), source_index, 'linear', 'extrap');
+end
+end
+
 function valid_range = supported_range(source_offset, hd_rate, ...
-    eeg_sample_span, edf_Fs, sample_count, segment_i)
+    eeg_sample_span, edf_Fs, sample_count, segment_i, knots)
 
 % Intersect the trigger span with the inverse image of the HD segment.
 % Round inward on the scalp grid, allowing for endpoint arithmetic only.
 tolerance = 10 * eps(sample_count);
-first = max(0, ceil(-source_offset * edf_Fs / hd_rate - tolerance));
-last = min(sample_count - 1, floor( ...
-    (eeg_sample_span - source_offset) * edf_Fs / hd_rate + tolerance));
+bounds = edf_seconds([0 eeg_sample_span], source_offset, hd_rate, knots) * edf_Fs;
+first = max(0, ceil(bounds(1) - tolerance));
+last = min(sample_count - 1, floor(bounds(2) + tolerance));
 assert(last > first, 'resample_eeg_segments:InsufficientOverlap', ...
     'Segment %d has fewer than two supported EDF samples.', segment_i)
 valid_range = [first last] + 1;
@@ -224,7 +248,7 @@ end
 function resampled_data = resample_with_antialiasing_kaiser_sinc( ...
     data, input_sample_span, output_sample_span, ...
     effective_hd_eeg_Fs, edf_Fs, source_offset, ...
-    valid_range, segment_i, n_segments)
+    valid_range, segment_i, n_segments, knots)
 
 [normalized_cutoff, kernel_offset, kernel_window] = ...
     design_antialiasing_kaiser_sinc(effective_hd_eeg_Fs, edf_Fs);
@@ -239,7 +263,8 @@ for first_output_index = first_valid:output_block_size:last_valid
     output_index = (first_output_index:min( ...
         first_output_index + output_block_size - 1, ...
         last_valid))';
-    source_position = source_offset + output_index * effective_hd_eeg_Fs / edf_Fs;
+    source_position = source_samples(output_index, source_offset, ...
+        effective_hd_eeg_Fs, edf_Fs, knots);
     % Only roundoff at supported endpoints can exceed the input span.
     % Reflect kernel taps within this segment, never a missing center.
     source_position = min(input_sample_span, max(0, source_position));
@@ -311,13 +336,16 @@ end
 function [normalized_cutoff, kernel_offset, kernel_window] = ...
     design_antialiasing_kaiser_sinc(effective_hd_eeg_Fs, edf_Fs)
 
+% Use the tightest normalized pass and stop edges across the entire
+% segment. A single kernel covers both sides of every rate change.
+design_Fs = min(effective_hd_eeg_Fs);
 passband_Hz = 120;
-stopband_Hz = edf_Fs / 2;
+stopband_Hz = edf_Fs / 2 * (design_Fs / max(effective_hd_eeg_Fs));
 attenuation_dB = 80;
 deviation = 10 ^ (-attenuation_dB / 20);
 
 assert(passband_Hz < stopband_Hz && ...
-    stopband_Hz < effective_hd_eeg_Fs / 2, ...
+    stopband_Hz < design_Fs / 2, ...
     'resample_eeg_segments:InvalidAntialiasingBand', ...
     ['The antialiasing passband must end below the EDF Nyquist ' ...
     'frequency, which must be below the effective HD-EEG Nyquist.'])
@@ -328,7 +356,7 @@ assert(passband_Hz < stopband_Hz && ...
 % at 124 Hz between the requested 120-Hz and 128-Hz band edges.
 [filter_order, normalized_cutoff, kaiser_beta] = kaiserord( ...
     [passband_Hz stopband_Hz], [1 0], ...
-    [deviation deviation], effective_hd_eeg_Fs);
+    [deviation deviation], design_Fs);
 filter_order = filter_order + mod(filter_order, 2);
 half_kernel_length = filter_order / 2;
 kernel_offset = -half_kernel_length:half_kernel_length;

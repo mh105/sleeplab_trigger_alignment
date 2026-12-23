@@ -6,7 +6,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Fourth argument: 'auto' (default), 'full', or [start end] seconds per
 % matched segment. Only persistent terminal HD failure shortens auto checks.
 % Select continuous or leading trigger alignment from observed coverage.
-% Apply one physiological correction over elapsed EDF time, preserving
+% Apply one physiological correction (including locally verified rate
+% changes when present) over elapsed EDF time, preserving
 % the separate trigger clocks and sample bounds across amplifier breaks.
 % Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
@@ -85,7 +86,7 @@ progress_step_count = numel(progress_steps);
 mark_step_done = @(step_i) fprintf('  [%s%s] %2d/%d  [done] %s\n', repmat('=', 1, step_i), repmat('-', 1, progress_step_count - step_i), step_i, progress_step_count, progress_steps{step_i});
 
 fprintf('\nAlignment checklist\n')
-fprintf('Physiology: one EDF offset and drift, verified across the recording and by region.\n')
+fprintf('Physiology: recording-wide offset and drift with automatic local rate checks.\n')
 fprintf('Usable range: %s\n',range_mode)
 fprintf('  [%s] %2d/%d  [ ] Ready\n', repmat('-', 1, progress_step_count), 0, progress_step_count)
 
@@ -230,8 +231,36 @@ writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
 regions = table();
 failure = [];
+candidates = detect_drift_zones(pooled);
+probes = {};
+while ~isempty(candidates)
+    % Probe all modalities together for one signed change. Candidate times
+    % are pooled, but signal extraction is always local to a true segment.
+    s = candidates.segment(1);
+    same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
+        sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1));
+    group = candidates(same,:);
+    candidates(same,:) = [];
+    [~,best] = max(abs(group.contrast_sec));
+    candidate = group(best,:);
+    candidate.center_sec = candidate.center_sec-clock.start_sec(s);
+    fprintf('  Refining %s contrast %+.2f ms near EDF %.2f min in segment %d.\n', ...
+        candidate.pair,1000*candidate.contrast_sec,group.center_sec(best)/60,s)
+    probe = refine_drift_zone(candidate,usable_intervals(s,:),polarities(s), ...
+        matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
+        signalCell_all,channel_overrides);
+    probes{end+1} = probe; %#ok<AGROW>
+    fprintf('  %s (%s), %.2f s observations. %s\n',probe.pair,probe.status, ...
+        probe.width_sec,probe.reason)
+    if probe.status=="accepted"
+        z = probe.fit.zone;
+        fprintf(['  Local zone %.2f to %.2f s, extra %+.2f ms. Prediction spread %.2f ms. ' ...
+            'Held-out MAE (ramp, step, line) %.2f, %.2f, %.2f ms.\n'], ...
+            z(1),z(2),1000*z(3),1000*probe.fit.spread_sec,1000*probe.fit.cv_mae_sec)
+    end
+end
 try
-    recording_fit = fit_physiology_alignment(pooled,clock.duration_sec,[],clock.usable_sec);
+    recording_fit = fit_recording_drift(pooled,clock,probes);
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:')
         rethrow(exception)
@@ -258,7 +287,7 @@ for s = 1:n_segments
     if ~isempty(recording_fit)
         timing = correction(s);
         fprintf('Segment %d at EDF +%.2f min, local advance %+.2f ms, drift %+.3f ppm.\n', ...
-            s,clock.start_sec(s)/60,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
+            s,clock.start_sec(s)/60,1000*physiology_delay(timing,0),1e6*timing.drift_sec_per_sec)
         if range_report.reference_windows(s) == 0
             fprintf('  Projected from the recording-wide clock. No local %s windows.\n',timing.reference)
         end
@@ -282,7 +311,13 @@ if ~isempty(failure)
     range_report.timing_error(:) = string(failure.identifier);
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals')
+save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes')
+for k = 1:numel(probes)
+    probe = probes{k};
+    h = plot_drift_zone(probe,[],[]);
+    figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+        subject_code,4,sprintf('6_drift_zone%02d',k));
+end
 if ~isempty(failure)
     h = plot_recording_physiology(pooled,recording_fit,range_report,[],failure);
     save_and_track_alignment_figure(h,clinical_directory,subject_code,4,'5_recording_physiology');
@@ -312,6 +347,7 @@ figure_cleanup{end+1} = save_and_track_alignment_figure( ...
 % Remeasure the delivered signals using the same windows and ECG polarity.
 % Filtering and edge masks stay local. The acceptance criteria apply once.
 remeasured = cell(n_segments,1);
+zone_failure = [];
 for s = 1:n_segments
     valid_range = valid_ranges(s,:);
     save([report_base{s} '.mat'],'valid_range','-append')
@@ -320,6 +356,32 @@ for s = 1:n_segments
     delivered.valid_range = valid_range;
     after = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
         signalHeader_all,signalCell_all,{},delivered,usable_intervals(s,:));
+    for j = 1:size(recording_fit.zones,1)
+        k = recording_fit.zone_probes(j);
+        probe = probes{k};
+        if probe.candidate.segment~=s, continue, end
+        zone = recording_fit.zones(j,:)-[clock.start_sec(s) clock.start_sec(s) 0];
+        if probe.width_sec<1
+            fine = measure_qrs_delays(matched_segments(s,:),[],edf_input,header_all, ...
+                signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,0,polarities(s));
+        else
+            fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
+                signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,probe.width_sec);
+            fine = filter_ecg_polarity(fine,polarities(s));
+            fine = fine(fine.pair==probe.pair,:);
+        end
+        [summary,issue,local_confirmed] = verify_drift_zone(probe.before,fine,zone,probe.width_sec);
+        probes{k}.delivered = fine;
+        probes{k}.confirmed = local_confirmed;
+        probes{k}.verification = summary;
+        fprintf('  EDF zone %d, applied change %+.2f ms, segment %d.\n',k,zone(3)*1000,s)
+        disp(summary)
+        writetable(summary,sprintf('%s_zone%02d_delivery.csv',recording_base,k))
+        h = plot_drift_zone(probes{k},correction(s),issue);
+        figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+            subject_code,6,sprintf('drift_zone%02d_delivery',k));
+        if isempty(zone_failure), zone_failure = issue; end
+    end
     clear delivered
     remeasured{s} = filter_ecg_polarity(after,polarities(s));
     writetable(remeasured{s},[report_base{s} '_delivered.csv'])
@@ -330,6 +392,7 @@ end
 after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usable_intervals);
 [delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
     clock.duration_sec,[],clock.usable_sec);
+if isempty(failure), failure = zone_failure; end
 [delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
 if isempty(failure)
     failure = regional_failure;
@@ -368,7 +431,7 @@ for s = 1:n_segments
     save([report_base{s} '.mat'],'segment_delivery','physiology_status','-append')
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'delivery','delivered_regions','failure','-append')
+save([recording_base '.mat'],'delivery','delivered_regions','failure','probes','-append')
 h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure);
 figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
     subject_code,4,'5_recording_physiology');

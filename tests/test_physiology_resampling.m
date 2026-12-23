@@ -185,6 +185,87 @@ for bad = {[0 5], [3.5 5], [3 2], [3 1026], [1 3; 1 3], [NaN 3]}
 end
 end
 
+function testSignedChangesComposeWithTriggersAndSurviveRestarts(testCase)
+[segments, edf, data] = fixture(2,240,128);
+segments.eeg_duration_sec = [240;240];
+segments.trigger_intercept_sec = [-0.004;0.006];
+segments.trigger_drift_sec_per_sec = [25e-6;-19e-6];
+clock.start_sec = [0;241];
+fit = struct('reference',"ECG",'offset_sec',-0.024,'drift_sec_per_sec',12e-6, ...
+    'zones',[89.025 107.137 0.049; 133.179 154.292 -0.010; 341 363 0.021]);
+timing = segment_physiology_timing(fit,clock,[0 240;0 240]);
+for s = 1:2
+    trigger_time = segments.trigger_intercept_sec(s) + ...
+        (1+segments.trigger_drift_sec_per_sec(s))*(0:120000)/500;
+    data{s} = sin(2*pi*10*trigger_time);
+end
+[out,~,ranges] = resample_eeg_segments(data,segments,edf,{'C3'},false,timing);
+t = (0:240*256)/256;
+for s = 1:2
+    global_t = t+clock.start_sec(s);
+    % Independent reference evaluated at every output sample. Check both
+    % changes including fractional boundaries, and the retained offset.
+    extra = interp1([0 89.025 107.137 133.179 154.292 341 363 481], ...
+        [0 0 .049 .049 .039 .039 .060 .060],global_t);
+    source_t = t-.024+12e-6*global_t+extra;
+    inside = t >= 80 & t < 160;
+    verifyEqual(testCase,out{s}(inside),sin(2*pi*10*source_t(inside)), ...
+        'AbsTol',5e-4)
+    native = (source_t-segments.trigger_intercept_sec(s))/(1+segments.trigger_drift_sec_per_sec(s));
+    valid = native >= 0 & native <= 240;
+    verifyEqual(testCase,ranges(s,:),[find(valid,1) find(valid,1,'last')])
+    verifyEqual(testCase,nnz(out{s}(~valid)),0)
+end
+[~,mask] = concatenate_eeg_segments(out,segments,edf,{'C3'},ranges);
+verifyFalse(testCase,any(mask(241*256+2:242*256)))
+end
+
+function testZoneAntialiasingCoversFastAndSlowParts(testCase)
+[s, edf, data] = fixture(1,240,128);
+timing = struct('offset_sec',0,'drift_sec_per_sec',0, ...
+    'zones',[80 120 .2;120 160 -.2]);
+% A 0.5 percent speed increase makes 502.5 source samples span 1 EDF
+% second, and the decrease makes 497.5 source samples span 1 second.
+data{1} = [sin(2*pi*120*(0:120000)/497.5); cos(2*pi*128*(0:120000)/502.5)];
+out = resample_eeg_segments(data,s,edf,{'C3','C4'},false,timing);
+t = (0:240*256)/256;
+slow = t >= 130 & t < 150;
+fast = t >= 90 & t < 110;
+verifyEqual(testCase,sqrt(2*mean(out{1}(1,slow).^2)),1,'AbsTol',1e-3)
+verifyLessThan(testCase,sqrt(mean(out{1}(2,fast).^2)),1.2e-4)
+end
+
+function testEdgeMasksUseFinalClockAndPriorZones(testCase)
+[s, edf, data] = fixture(1,10,64);
+timing = struct('offset_sec',-.05,'drift_sec_per_sec',0, ...
+    'zones',[-30 -10 .030;0 5 .080;5 10 -.040]);
+% Both support edges fall inside a zone. The first starts after the
+% previous zone has already shifted the clock by +30 ms.
+[~,~,valid] = resample_eeg_segments(data,s,edf,{'C3'},false,timing);
+verifyEqual(testCase,valid,1+[ceil(.020*256/1.016) floor((10-.100)*256/.992)])
+timing.zones = timing.zones(1,:);
+[offset,rate,knots] = hd_sample_map(s,10,timing);
+verifyEqual(testCase,offset,-10,'AbsTol',1e-12)
+verifyEqual(testCase,rate,500)
+verifyEmpty(testCase,knots)
+end
+
+function testSingleInteriorZone(testCase)
+[s,~,~] = fixture(1,240,128);
+timing = struct('offset_sec',.1,'drift_sec_per_sec',0,'zones',[70 110 .02]);
+[~,~,knots] = hd_sample_map(s,240,timing);
+verifyEqual(testCase,knots,[0 .1;70 70.1;110 110.12;240 240.12].*[1 500],'AbsTol',1e-9)
+end
+
+function testInvalidZonesDoNotReachTheInterpolator(testCase)
+[s, edf, data] = fixture(1,4,128);
+apply = @(z)resample_eeg_segments(data,s,edf,{'C3'},false, ...
+    struct('offset_sec',0,'drift_sec_per_sec',0,'zones',z));
+for z = {[1 1 .03],[1 2 -1],[1 2 NaN],[1 2 .03;1.5 3 .02],[1 2]}
+    verifyError(testCase,@()apply(z{1}),'resample_eeg_segments:InvalidTiming')
+end
+end
+
 function [segments, edf, data] = fixture(count, duration_sec, trigger_Fs)
 % One second before, between and after all segments.
 starts = 1 + (0:count-1)' * (duration_sec + 1);
