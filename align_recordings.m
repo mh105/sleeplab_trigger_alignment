@@ -1,8 +1,8 @@
-function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides, usable_range)
+function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, trig_channel, usable_range)
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
 % By default, align_recordings('sas_058') finds and scales the EDF trigger.
-% Pass a channel name as the second argument to select it explicitly.
-% Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
+% Override HD-EEG sources with align_recordings('sas_046', {'C3', 'LL5'}).
+% Select a trigger explicitly with align_recordings('sas_001', {}, 'TcPPG').
 % Fourth argument: 'auto' (default), 'full', or [start end] seconds per
 % matched segment. Only persistent terminal HD failure shortens auto checks.
 % Select continuous or leading trigger alignment from observed coverage.
@@ -12,14 +12,20 @@ function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, chann
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
 
-if nargin < 2 || isempty(trig_channel)
-    trig_channel = 'auto';
-end
-if nargin < 3
+if nargin < 2 || isempty(channel_overrides)
     channel_overrides = {};
+end
+if nargin < 3 || isempty(trig_channel)
+    trig_channel = 'auto';
 end
 if nargin < 4
     usable_range = 'auto';
+end
+if ischar(channel_overrides) || isstring(channel_overrides) || iscell(trig_channel)
+    error('align_recordings:ArgumentOrder', ...
+        ['Pass channel_overrides second and trig_channel third. ' ...
+         'Use align_recordings(subject_code) for automatic detection ' ...
+         'or align_recordings(subject_code, {}, ''TcPPG'') for a named trigger.'])
 end
 if (ischar(usable_range) && isrow(usable_range)) || ...
         (isstring(usable_range) && isscalar(usable_range))

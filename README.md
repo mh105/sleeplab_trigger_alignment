@@ -178,25 +178,25 @@ The date check compares the raw headers and cannot identify a stale `.set`.
    [`align_recordings.m`](align_recordings.m) match your checkout.
 2. Confirm that the paired files follow the subject layout above.
 3. In MATLAB, change into the repository root and pass the subject code as a
-   row character vector. Omit the trigger argument or pass `'auto'` to search
-   the EDF. Use a row character vector to select a specific trigger channel.
-   Mode names are case-insensitive.
+   row character vector. The full call is
+   `align_recordings(subject_code, channel_overrides, trig_channel, usable_range)`.
+   Only the subject code is required.
 
 ```matlab
 cd('/path/to/sleeplab_trigger_alignment')
 align_recordings('sas_058')                  % auto trigger, auto range, apply physiology
-align_recordings('sas_001', 'TcPPG')         % explicitly select the trigger channel
+align_recordings('sas_001', {}, 'TcPPG')     % explicitly select the trigger channel
 
 % Or keep the figures open for interactive review:
-figure_cleanup = align_recordings('sas_001', 'TcPPG');
+figure_cleanup = align_recordings('sas_001');
 % ...review figures...
 clear figure_cleanup
 
 % Replace the default HD-EEG source for C3:
-align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
+align_recordings('sas_046', {'C3', 'LL5'})
 
 % Or specify multiple replacements in one two-column cell array:
-align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'; 'C4', 'RR5'})
+align_recordings('sas_046', {'C3', 'LL5'; 'C4', 'RR5'})
 
 % Detect persistent HD failure and apply ECG or EOG correction.
 align_recordings('sas_028')
@@ -205,22 +205,30 @@ align_recordings('sas_028')
 align_recordings('sas_022')
 
 % Require evidence across every matched segment in full.
-align_recordings('sas_058', 'auto', {}, 'full')
+align_recordings('sas_058', {}, 'auto', 'full')
 
 % Check the first two hours of a single segment, keeping the full timeline.
-align_recordings('sas_028', 'TcPPG', {}, [0 7200])
+align_recordings('sas_028', {}, 'auto', [0 7200])
 ```
 
-The optional third argument, `channel_overrides`, has one replacement per row:
-an aligned channel name in the first column and its HD-EEG source label in the
-second. Each entry must be a nonempty row character vector. Unspecified
-channels retain their defaults; omitting this argument or passing `{}` keeps
-the complete default mapping. Overrides change source selection while keeping
-the aligned channel names and EDF output labels unchanged.
+**When updating older calls, swap arguments two and three.** If the only
+previous option was `'auto'`, omit it. For a named trigger with no overrides,
+pass `{}` second and the channel name third.
+
+The second argument, `channel_overrides`, is a two-column cell array with
+one replacement per row. The first column holds the aligned channel name
+and the second holds its HD-EEG source label. Each entry must be a nonempty
+row character vector. Omitting this argument or passing `{}` keeps the
+default mapping. Overrides leave the aligned channel names and EDF output
+labels unchanged.
+
+The third argument, `trig_channel`, defaults to `'auto'` to search the EDF.
+Pass a row character vector to select a specific trigger channel.
 
 The fourth argument, `usable_range`, replaces the logical `no_bound_check`
-argument. Update old calls to use one of the options below. The per-channel
-5% rejection threshold always applies within the selected range.
+argument. Mode names for both `trig_channel` and `usable_range` are
+case-insensitive. The per-channel 5% rejection threshold always applies
+within the selected range.
 
 | Value | Scope of physiological checks, clinical mastoid selection and voltage rejection |
 | --- | --- |
@@ -1186,7 +1194,7 @@ new files.
 ## Current limitations
 
 - Use MATLAB row character vectors for the subject code and explicit labels,
-  as in `align_recordings('sas_001', 'TcPPG')`. The Auto selector also accepts
+  as in `align_recordings('sas_001', {}, 'TcPPG')`. The Auto selector also accepts
   a MATLAB string scalar and ignores case. The CNT, `.set`, and clinical EDF
   basenames are fixed from the subject code. Plotting and the external lab-code
   paths remain hard-coded.
