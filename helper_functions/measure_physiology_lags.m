@@ -1,5 +1,5 @@
 function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
-    header, signal_headers, signals, overrides, resampled, usable_sec)
+    header, signal_headers, signals, overrides, resampled, usable_sec, window_sec)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
 % Each measurement has 3 s of same-segment filter padding on both sides.
 % Use disjoint 30 s windows for short segments and 60 s otherwise.
@@ -11,6 +11,8 @@ function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input
 % differencing. An "ok" input can still belong to a rejected comparison.
 % USABLE_SEC restricts both passes to complete padded windows. Keep the
 % original trigger clock and window centers for a shortened interval.
+% A local drift probe may request 10 or 20 s windows. These supplement
+% the normal grid, never adding weight to recording-wide regression.
 
 edf_labels = {'E1','M2','E2','ECG II'};
 [edf_idx, edf_status] = unique_indices({signal_headers.signal_labels}, edf_labels);
@@ -39,7 +41,12 @@ else
     % Leave the high-pass filter transients and zero-filled edges out.
     bounds = resampled.valid_range + [60 -60]*fs;
 end
-window_sec = physiology_window_seconds(segment);
+if nargin < 10
+    window_sec = physiology_window_seconds(segment);
+else
+    assert(isscalar(window_sec) && ismember(window_sec,[10 20]), ...
+        'measure_physiology_lags:InvalidProbe','Expected a 10 or 20 s local window.')
+end
 half = window_sec/2;
 padded_half = half + 3;
 n = max(0, floor((duration - 6) / window_sec));

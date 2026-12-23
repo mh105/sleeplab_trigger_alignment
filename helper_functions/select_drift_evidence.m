@@ -1,0 +1,87 @@
+function probe = select_drift_evidence(probe)
+%SELECT_DRIFT_EVIDENCE Resolve one local change without averaging modalities.
+% Individual QRS measurements have the finest support. Prefer the shorter
+% windows when both lengths support the same change. If an apparently
+% instantaneous change is unresolved on the finest usable grid, stop.
+pairs = ["ECG","EOG_M2","EOG_bipolar","ECG","EOG_M2","EOG_bipolar","ECG"];
+widths = [0.25 10 10 10 20 20 20];
+measurements = cell(size(pairs));
+for i = 1:numel(pairs)
+    if widths(i)<1
+        w = probe.beats;
+    else
+        w = probe.("windows"+widths(i));
+        w = w(w.pair==pairs(i),:);
+    end
+    measurements{i} = w;
+    accepted = w.status=="accepted";
+    models(i) = fit_drift_zone(w.time_sec(accepted),w.delay_sec(accepted),widths(i)); %#ok<AGROW>
+end
+probe.models = models;
+probe.widths = widths;
+probe.pairs = pairs;
+status = [models.status];
+idx = find(status=="accepted",1);
+if isempty(idx)
+    % If every informative measurement of the proposing pair is ordinary
+    % drift, retain the original path. Insufficient local data never votes.
+    possible = pairs==probe.candidate.pair;
+    idx = find(possible & status=="linear",1);
+    if isempty(idx)
+        idx = find(possible & isfinite(arrayfun(@(m)m.zone(3),models)),1);
+        if isempty(idx), idx = find(possible,1); end
+    end
+end
+probe.pair = pairs(idx);
+probe.width_sec = widths(idx);
+probe.before = measurements{idx};
+probe.fit = models(idx);
+probe.status = probe.fit.status;
+probe.reason = probe.fit.reason;
+if probe.status=="review", return, end
+z = probe.fit.zone;
+if probe.status=="accepted" && (sign(z(3))~=sign(probe.candidate.contrast_sec) || ...
+        abs(mean(z(1:2))-probe.candidate.center_sec)>300 || ...
+        abs(z(3)-probe.candidate.contrast_sec)>max(0.005,abs(z(3))/2))
+    probe.status = "review";
+    probe.reason = "Refined change does not explain the original contrast";
+    return
+end
+
+for i = 1:numel(models)
+    if i==idx, continue, end
+    other = models(i);
+    if other.status=="accepted"
+        % Compare corrections at every change in slope. Small pair-specific
+        % offsets are permitted, a different signed increment is not.
+        knots = unique([z(1:2),other.zone(1:2)]);
+        change = @(a) a(3)*min(1,max(0,(knots-a(1))/(a(2)-a(1))));
+        conflict = max(abs(change(z)-change(other.zone)))>0.005;
+    else
+        w = measurements{i};
+        t = w.time_sec(w.status=="accepted");
+        y = w.delay_sec(w.status=="accepted");
+        if isempty(t), continue, end
+        % Test any conflicting comparison with real support on both sides.
+        % A short window grid can be too sparse to fit a second slope.
+        if probe.status=="accepted"
+            edges = z(1:2);
+        else
+            edges = probe.candidate.center_sec+[-180 180];
+        end
+        left = t<edges(1)-widths(i)/2;
+        right = t>edges(2)+widths(i)/2;
+        if min(nnz(left),nnz(right))<4, continue, end
+        residual = y-probe.fit.baseline(2)*t;
+        jump = median(residual(right))-median(residual(left));
+        conflict = abs(jump-z(3))>0.0075 || ...
+            (widths(i)<probe.width_sec && pairs(i)==probe.pair && ...
+             other.status=="review" && isfinite(other.step(2)));
+    end
+    if conflict
+        probe.status = "review";
+        probe.reason = "Fine timing evidence disagrees across measurements";
+        return
+    end
+end
+end
