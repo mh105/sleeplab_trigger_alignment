@@ -54,6 +54,20 @@ verifyError(testCase,@()recording_physiology_windows(local,segments,128,ranges),
     'recording_physiology_windows:InvalidClock')
 end
 
+function testHoldoutUsesOnlyOtherWellDistributedReferenceWindows(testCase)
+w = samples(30000,0,1);
+w.segment = ones(height(w),1);
+w.segment(241:245) = 2;
+w.segment(246:end) = 3;
+w.delay_sec(241:245) = w.delay_sec(241:245)+0.009;
+fit = fit_physiology_alignment(w,30000,[]);
+[regions,failure] = physiology_region_checks(w,fit,3);
+verifyEmpty(testCase,failure)
+verifyTrue(testCase,all(isnan(regions.holdout_median_sec([1 3]))))
+verifyEqual(testCase,regions.holdout_median_sec(2),0.009,'AbsTol',1e-10)
+verifyTrue(testCase,all(isfinite(regions.holdout_median_sec(4:end))))
+end
+
 function w = samples(duration,start,polarity)
 time_sec = (30:60:duration)';
 pair = repmat("ECG",size(time_sec));

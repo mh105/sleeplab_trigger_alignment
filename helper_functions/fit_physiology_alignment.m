@@ -33,6 +33,7 @@ cv95 = nan(3,1);
 counts = zeros(3,1);
 bin_counts = zeros(3,1);
 pair_status = repmat("insufficient coverage",3,1);
+bin_medians = nan(10,3);
 first_failure = [];
 assert(isscalar(duration_sec) && isfinite(duration_sec) && duration_sec > 0, ...
     'fit_physiology_alignment:InvalidDuration', ...
@@ -57,12 +58,10 @@ for p = 1:numel(pairs)
     t = (subset.time_sec-usable_sec(1))/usable_duration;
     y = subset.delay_sec;
     bin = min(10,1+floor(10*t));
-    populated = find(accumarray(bin,ones(size(bin)),[10 1]) >= limits.min_per_bin);
+    [covered,populated] = has_coverage(t,bin,limits);
     bin_counts(p) = numel(populated);
     fprintf('  %s: %d windows, %d/10 time bins',pairs(p),counts(p),numel(populated))
-    if counts(p) < limits.min_windows || numel(populated) < limits.min_bins || ...
-            populated(1) ~= 1 || populated(end) ~= 10 || ...
-            max(diff([0;sort(t);1])) > limits.max_gap
+    if ~covered
         fprintf(' (insufficient coverage)\n')
         continue
     end
@@ -77,7 +76,7 @@ for p = 1:numel(pairs)
         end
         assert(consistency >= 0.8,'fit_physiology_alignment:UnstablePolarity', ...
             '%s has inconsistent %s peak polarity.',label,pairs(p))
-        [model(p,:),cv95(p)] = validate_fit(t,y,bin,limits,label,pairs(p));
+        [model(p,:),cv95(p),bin_medians(:,p)] = validate_fit(t,y,bin,limits,label,pairs(p));
     catch exception
         if ~startsWith(exception.identifier,'fit_physiology_alignment:')
             rethrow(exception)
@@ -130,6 +129,30 @@ timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usabl
     'pair_names',pairs,'populated_bins',bin_counts, ...
     'accepted_counts',counts,'pair_status',pair_status, ...
     'held_out_p95_sec',cv95,'pair_models_sec',model);
+% A whole-segment holdout provides an independent diagnostic where the
+% remaining reference windows can still support a recording-wide fit.
+timing.bin_holdout_sec = bin_medians(:,primary);
+if ismember('segment',windows.Properties.VariableNames)
+    w = windows(good & windows.pair == timing.reference,:);
+    t = (w.time_sec-usable_sec(1))/usable_duration;
+    bin = min(10,1+floor(10*t));
+    timing.segment_holdout_sec = nan(max(w.segment),1);
+    for s = unique(w.segment)'
+        keep = w.segment ~= s;
+        if ~has_coverage(t(keep),bin(keep),limits)
+            continue
+        end
+        try
+            line = validate_fit(t(keep),w.delay_sec(keep),bin(keep),limits,label,timing.reference);
+        catch exception
+            if ~startsWith(exception.identifier,'fit_physiology_alignment:')
+                rethrow(exception)
+            end
+            continue
+        end
+        timing.segment_holdout_sec(s) = median(w.delay_sec(~keep)-line(1)-line(2)*t(~keep));
+    end
+end
 fprintf('  Selected %s, advance %+.2f ms at first trigger, drift %+.3f ppm\n', ...
     timing.reference,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
 if ~ismember(3,eligible) || isscalar(eligible)
@@ -138,7 +161,13 @@ if ~ismember(3,eligible) || isscalar(eligible)
 end
 end
 
-function [line,p95] = validate_fit(t,y,bin,limits,label,pair)
+function [covered,populated] = has_coverage(t,bin,limits)
+populated = find(accumarray(bin,ones(size(bin)),[10 1]) >= limits.min_per_bin);
+covered = numel(t) >= limits.min_windows && numel(populated) >= limits.min_bins && ...
+    populated(1) == 1 && populated(end) == 10 && max(diff([0;sort(t);1])) <= limits.max_gap;
+end
+
+function [line,p95,medians] = validate_fit(t,y,bin,limits,label,pair)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
 x = arrayfun(@(k) median(t(bin==k)),blocks);
@@ -172,7 +201,10 @@ if max(abs([line(1),sum(line)])) > limits.search_margin
         '%s %s delay approaches the lag search boundary.',label,pair)
 end
 [~,index] = ismember(bin,blocks);
-errors = sort(abs(y-folds(index,1)-folds(index,2).*t));
+residual = y-folds(index,1)-folds(index,2).*t;
+medians = nan(10,1);
+medians(blocks) = arrayfun(@(k) median(residual(bin==k)),blocks);
+errors = sort(abs(residual));
 p95 = errors(ceil(0.95*numel(errors)));
 if p95 > limits.prediction
     error('fit_physiology_alignment:PoorPrediction', ...

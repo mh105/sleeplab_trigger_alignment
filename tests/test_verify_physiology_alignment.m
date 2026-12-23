@@ -19,9 +19,30 @@ end
 
 function testSustainedErrorBelowGlobalPercentile(testCase)
 [before,after,fit] = measurements();
-after.delay_sec(20:22) = 0.03;
-verifyError(testCase,@() verify_physiology_alignment(before,after,fit,6000,1), ...
-    'verify_physiology_alignment:ResidualDelay')
+before.segment = ones(height(before),1);
+after.segment = before.segment;
+fit.usable_sec = [0 6000];
+after.delay_sec(20:22) = 0.62;
+[delivery,confirmed] = verify_physiology_alignment(before,after,fit,6000,[]);
+verifyLessThan(testCase,delivery.p95_abs_sec,0.015)
+[~,failure] = physiology_region_checks(confirmed,fit,1,true);
+verifyEqual(testCase,failure.identifier,'physiology_region_checks:InconsistentTiming')
+end
+
+function testPooledVerificationKeepsMissingSegmentsAndRejectsNewPeaks(testCase)
+[before,after,fit] = measurements();
+before.segment = repelem([1;2;3],[4 92 4]);
+after.segment = before.segment;
+before.status(1:4) = "weak";
+after.status([5 96]) = "edge";
+after.peak_r(100) = -after.peak_r(100);
+[delivery,confirmed] = verify_physiology_alignment(before,after,fit,6000,[]);
+verifyEqual(testCase,delivery.tested,94)
+verifyEqual(testCase,delivery.matched,93)
+verifyTrue(testCase,all(confirmed.status([1:4 100])=="unconfirmed"))
+after.segment(1) = 2;
+verifyError(testCase,@()verify_physiology_alignment(before,after,fit,6000,[]), ...
+    'verify_physiology_alignment:WindowMismatch')
 end
 
 function testMismatchedWindows(testCase)
