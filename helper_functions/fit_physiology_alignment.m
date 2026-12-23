@@ -1,10 +1,11 @@
-function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec)
+function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec, zones)
 %FIT_PHYSIOLOGY_ALIGNMENT Fit one delay and drift on elapsed EDF time.
 % Pass [] as segment_i for recording-wide fitting. A segment number labels
 % standalone fits in diagnostics. Regional consistency is tested separately.
 % USABLE_SEC defaults to [0 duration_sec]. Supply windows from the usable
 % interval with times still relative to the first matched trigger.
-% Delay = offset_sec + drift_sec_per_sec * seconds from that trigger.
+% ZONES optionally contains [start end signed_change] in EDF seconds.
+% Pair models describe the common baseline after removing validated ramps.
 % Fit each pair separately. Different channel biases must never become a
 % slope just because the available channels change during the night.
 % Rows of pair_models_sec correspond to pair_names. Its columns are delay
@@ -51,6 +52,20 @@ assert(all(windows.time_sec >= usable_sec(1) & windows.time_sec <= usable_sec(2)
     'fit_physiology_alignment:WindowOutsideRange', ...
     '%s includes windows outside the usable interval.',label)
 usable_duration = diff(usable_sec);
+if nargin < 5 || isempty(zones)
+    zones = zeros(0,3);
+end
+assert(isnumeric(zones) && size(zones,2)==3 && all(isfinite(zones),'all') && ...
+    all(zones(:,1)>=usable_sec(1) & zones(:,2)<=usable_sec(2) & zones(:,2)>zones(:,1)) && ...
+    all(zones(2:end,1)>=zones(1:end-1,2)), ...
+    'fit_physiology_alignment:InvalidZones','Expected disjoint zones within the usable interval.')
+% Keep only the original windows in the ten bins. A dense patch of QRS
+% detections must not change the weight of a minute in the baseline fit.
+increments = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',zones);
+windows.delay_sec = windows.delay_sec - physiology_delay(increments,windows.time_sec);
+knots = unique([usable_sec(:);zones(:,1);zones(:,2)]);
+limits.knots = (knots-usable_sec(1))/usable_duration;
+limits.added = physiology_delay(increments,knots);
 fprintf('\nPhysiology timing for %s (usable %.2f to %.2f of %.2f minutes)\n', ...
     label,usable_sec(1)/60,usable_sec(2)/60,duration_sec/60)
 for p = 1:numel(pairs)
@@ -124,13 +139,13 @@ if any(max(ends,[],1)-min(ends,[],1) > limits.agreement) || ...
         '%s has conflicting endpoint delays or drifts across %s.', ...
         label,strjoin(pairs(eligible),', '))
 end
-% A neighboring heartbeat can also produce a strong ECG peak. For a linear
-% fit the largest absolute delay occurs at one of the two usable endpoints.
-if isscalar(eligible) && pairs(primary) == "ECG" && any(abs(ends(:)) > limits.ecg_only)
+% The largest absolute delay can now occur at an interior slope change.
+actual = line(1)+line(2)*limits.knots+limits.added;
+if isscalar(eligible) && pairs(primary) == "ECG" && any(abs(actual) > limits.ecg_only)
     error('fit_physiology_alignment:ECGOnlyReviewRequired', ...
         ['Human review required. %s ECG delay (%+.2f to %+.2f ms) exceeds ' ...
          'the %.0f ms limit without a reliable EOG fit.'], ...
-        label,1000*ends(1),1000*ends(2),1000*limits.ecg_only)
+        label,1000*min(actual),1000*max(actual),1000*limits.ecg_only)
 end
 
 timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usable_sec, ...
@@ -138,6 +153,7 @@ timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usabl
     'pair_names',pairs,'populated_bins',bin_counts, ...
     'accepted_counts',counts,'pair_status',pair_status, ...
     'held_out_p95_sec',cv95,'pair_models_sec',model);
+timing.zones = zones;
 % A whole-segment holdout provides an independent diagnostic where the
 % remaining reference windows can still support a recording-wide fit.
 timing.bin_holdout_sec = bin_medians(:,primary);
@@ -205,7 +221,7 @@ elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
         '%s %s cannot distinguish drift from zero within %.1f ms.', ...
         label,pair,limits.negligible*1000)
 end
-if max(abs([line(1),sum(line)])) > limits.max_delay
+if max(abs(line(1)+line(2)*limits.knots+limits.added)) > limits.max_delay
     error('fit_physiology_alignment:SearchLimit', ...
         '%s %s delay approaches the lag search boundary.',label,pair)
 end

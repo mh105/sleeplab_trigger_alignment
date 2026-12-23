@@ -44,7 +44,7 @@ if has_fit
     yline(residual, 0, '-', 'Color', ink)
     title(residual, 'Physiology residual   |   Measured HD delay minus the selected fit')
     ylabel(residual, 'Residual (ms)')
-    endpoints = timing.offset_sec + timing.drift_sec_per_sec*usable_sec;
+    endpoints = physiology_delay(timing,usable_sec);
     source = names(pairs == timing.reference) + " recording-wide fit";
     if isempty(windows) || ~any(windows.status == "accepted" & windows.pair == timing.reference)
         source = source + " (projected)";
@@ -113,7 +113,7 @@ for p = 1:3
     plot(delay, t/unit, 1000*rows.delay_sec(good), '.', ...
         'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
     if has_fit
-        fitted = timing.offset_sec + timing.drift_sec_per_sec*t;
+        fitted = physiology_delay(timing,t);
         plot(residual, t/unit, 1000*(rows.delay_sec(good)-fitted), '.', ...
             'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
     end
@@ -124,7 +124,8 @@ for p = 1:3
     counts(p) = sprintf('%s   %d/%d', names(p), nnz(good), height(rows));
 end
 if has_fit
-    plot(delay, usable_sec/unit, 1000*endpoints, '--', 'Color', ink, ...
+    knots = physiology_knots(timing,usable_sec);
+    plot(delay, knots/unit, 1000*physiology_delay(timing,knots), '--', 'Color', ink, ...
         'LineWidth', 1.8, 'DisplayName', 'Selected fit')
 end
 if isempty(windows) || ~any(windows.status == "accepted")

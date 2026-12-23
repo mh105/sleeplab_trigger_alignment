@@ -90,7 +90,7 @@ for p = 1:numel(pairs)
     plot(coverage,t/unit,p*ones(size(t)),'|','Color',colors(p,:),'LineWidth',1.5,'MarkerSize',10)
     plot(delay,t/unit,1000*y,style{:})
     if has_fit
-        plot(residual,t/unit,1000*(y-timing.offset_sec-timing.drift_sec_per_sec*t),style{:})
+        plot(residual,t/unit,1000*(y-physiology_delay(timing,t)),style{:})
     end
     if ~has_fit || pairs(p) == timing.reference
         supported(windows.segment(keep)) = true;
@@ -98,11 +98,12 @@ for p = 1:numel(pairs)
 end
 if has_fit
     t = timing.usable_sec;
-    plot(delay,t/unit,1000*(timing.offset_sec+timing.drift_sec_per_sec*t), ...
+    knots = physiology_knots(timing,t);
+    plot(delay,knots/unit,1000*physiology_delay(timing,knots), ...
         '-','Color',ink,'LineWidth',1.8,'DisplayName','Recording-wide fit')
     if t(1) > 0 || t(2) < stop(end)
         outer = [0 t(1) NaN t(2) stop(end)];
-        plot(delay,outer/unit,1000*(timing.offset_sec+timing.drift_sec_per_sec*outer), ...
+        plot(delay,outer/unit,1000*physiology_delay(timing,outer), ...
             '--','Color',ink,'LineWidth',1.5,'DisplayName','Extrapolated outside checks')
     end
 end

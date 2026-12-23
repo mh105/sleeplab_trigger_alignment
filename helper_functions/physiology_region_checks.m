@@ -27,7 +27,7 @@ w = sortrows(windows(windows.status == "accepted",:),'time_sec');
 t = w.time_sec;
 residual = w.delay_sec;
 if ~delivered
-    residual = residual - (timing.offset_sec + timing.drift_sec_per_sec*t);
+    residual = residual - physiology_delay(timing,t);
 end
 fraction = (t-timing.usable_sec(1))/diff(timing.usable_sec);
 assert(all(isfinite(residual) & fraction >= 0 & fraction <= 1), ...

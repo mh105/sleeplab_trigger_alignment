@@ -29,7 +29,7 @@ limits.search = 3*60/limits.window_sec; % three consecutive minutes at a lag sea
 accepted = windows.status == "accepted" & isfinite(windows.delay_sec);
 for pair = unique(windows.pair(accepted))'
     part = sortrows(windows(accepted & windows.pair == pair,:),'time_sec');
-    residual = part.delay_sec - (timing.offset_sec + timing.drift_sec_per_sec*part.time_sec);
+    residual = part.delay_sec - physiology_delay(timing,part.time_sec);
     checks = [checks; compare_flanks(part,residual,last_pair,limits)]; %#ok<AGROW>
 end
 % Require a comparable pair on both sides of the last observed trigger.

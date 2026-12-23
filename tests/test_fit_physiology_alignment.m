@@ -199,3 +199,49 @@ peak_r = 0.6*ones(100,1);
 status = repmat("accepted",100,1);
 w = table(time_sec,pair,delay_sec,peak_r,status);
 end
+
+function testInteriorZoneExtrema(testCase)
+z = [1200 1500 .05;3900 4200 -.05];
+w = observations("ECG",.98,0);
+w.delay_sec = w.delay_sec + physiology_delay(struct('offset_sec',0,'drift_sec_per_sec',0,'zones',z),w.time_sec);
+verifyError(testCase,@()fit_physiology_alignment(w,6000,[],[],z), ...
+    'fit_physiology_alignment:InvalidRange')
+verifyError(testCase,@()fit_physiology_alignment(w,6000,[],[0 6000],z), ...
+    'fit_physiology_alignment:ECGOnlyReviewRequired')
+b = w;
+b.pair(:) = "EOG_M2";
+fit = fit_physiology_alignment([w;b],6000,[],[0 6000],z);
+verifyEqual(testCase,physiology_delay(fit,[0 1350 2300 6000]),[.98 1.005 1.03 .98],'AbsTol',1e-9)
+b.delay_sec = b.delay_sec+1.45;
+verifyError(testCase,@()fit_physiology_alignment(b,6000,[],[0 6000],z), ...
+    'fit_physiology_alignment:SearchLimit')
+end
+
+function testCommonDriftAcrossTwoZones(testCase)
+z = [1250 1550 .048;4000 4060 -.01];
+clock = struct('start_sec',0,'duration_sec',6000,'usable_sec',[0 6000]);
+model = struct('offset_sec',.38,'drift_sec_per_sec',8e-6,'zones',z);
+w = observations("ECG",0,0);
+w.segment = ones(height(w),1);
+w.delay_sec = physiology_delay(model,w.time_sec);
+probes = cell(1,2);
+for j = 1:2
+    p.candidate.segment = 1;
+    p.status = "accepted";
+    p.fit.zone = z(j,:);
+    p.fit.baseline = [.38+sum(z(1:j-1,3)),8e-6];
+    p.width_sec = .25;
+    t = (z(j,1)-120:z(j,2)+120)';
+    p.before = table(t,physiology_delay(model,t),repmat("accepted",size(t)), ...
+        'VariableNames',{'time_sec','delay_sec','status'});
+    probes{j} = p;
+end
+fit = fit_recording_drift(w,clock,probes);
+verifyEqual(testCase,fit.zones,z,'AbsTol',1e-10)
+verifyEqual(testCase,fit.drift_sec_per_sec,8e-6,'AbsTol',1e-12)
+probes{2}.status = "review";
+probes{2}.candidate.center_sec = 4030;
+probes{2}.reason = "Gap";
+verifyError(testCase,@()fit_recording_drift(w,clock,probes), ...
+    'fit_physiology_alignment:UnresolvedChange')
+end
