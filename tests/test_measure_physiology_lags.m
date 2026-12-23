@@ -9,12 +9,61 @@ if isfolder(fullfile(project_path, 'helper_functions'))
 end
 end
 
-function testTooShortToMeasureRejectsSegment(testCase)
+function testTooShortToMeasureProvidesNoStandaloneFit(testCase)
 args = make_fixture(64, 45, 0, 0);
 [w, quality] = measure_physiology_lags(args{:});
 verifyEmpty(testCase, w)
 verifySize(testCase, quality, [0 5])
 verifyError(testCase,@()fit_physiology_alignment(w,45,3), ...
+    'fit_physiology_alignment:InsufficientCoverage')
+end
+
+function testWindowSizeUsesFullMatchedDuration(testCase)
+% The old 15-minute cutoff no longer affects eligibility.
+duration = [848.33594; 900-1/128; 900; 1093.734375; 1465.72656; 1506-1/128; 1506; 7200];
+segments = table(duration,repmat("continuous",size(duration)), ...
+    'VariableNames',{'edf_duration_sec','trigger_mode'});
+seconds = physiology_window_seconds(segments);
+verifyEqual(testCase,seconds,[30;30;30;30;30;30;60;60])
+segments.trigger_mode(:) = "leading";
+verifyEqual(testCase,physiology_window_seconds(segments),seconds)
+end
+
+function testShortSegmentsContributeMeasurements(testCase)
+args = make_fixture(128,900,0.45,12e-6);
+args{1}.edf_duration_sec = 900;
+args{1}.trigger_mode = "continuous";
+w = measure_physiology_lags(args{:},[],[0 900]);
+verifyEqual(testCase,w.time_sec,repelem((30:30:870)',3))
+fit = fit_physiology_alignment(w,900,1);
+verifyEqual(testCase,fit.offset_sec,0.45,'AbsTol',0.001)
+verifyEqual(testCase,fit.drift_sec_per_sec,12e-6,'AbsTol',1e-6)
+% A shorter usable range restricts measurements, preserving the window centers.
+partial = measure_physiology_lags(args{:},[],[12 600]);
+verifyEqual(testCase,partial,w(w.time_sec<=582,:))
+verifyError(testCase,@()fit_physiology_alignment(partial,900,1,[12 600]), ...
+    'fit_physiology_alignment:InsufficientCoverage')
+end
+
+function testShortContinuousSegmentUsesRecordingChecks(testCase)
+args = make_fixture(128,1094,0.7,8e-6);
+seg = args{1};
+seg.trigger_mode = "continuous";
+seg.segment_index = 3;
+seg.edf_duration_sec = 1094;
+args{1} = seg;
+args{2}.amplifier_interruptions = table();
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase,height(w),3*36)
+fit = fit_physiology_alignment(w,1094,3);
+w.delay_sec(w.time_sec>547) = w.delay_sec(w.time_sec>547) + 0.620;
+[checks,failure] = detect_physiology_interruptions(w,seg,args{2},[0 1094],fit);
+verifyEmpty(testCase,checks)
+verifyEmpty(testCase,failure)
+args{6}{1}(:) = 0;
+args{6}{4}(:) = 0;
+bad = measure_physiology_lags(args{:});
+verifyError(testCase,@()fit_physiology_alignment(bad,1094,3), ...
     'fit_physiology_alignment:InsufficientCoverage')
 end
 
@@ -45,7 +94,7 @@ end
 function testInterruptedWaveformsOnAnExtrapolatedClock(testCase)
 % Remove real samples from one stream at a time, keeping the provisional
 % mapping fixed. The trailing fill lies outside every measurement window.
-duration = 1216;
+duration = 2416;
 cut = duration/2;
 for system = ["HD-EEG","EDF"]
     args = make_fixture(128,duration,0.44,8.2e-6);
@@ -53,27 +102,31 @@ for system = ["HD-EEG","EDF"]
     s.segment_index = 1;
     s.edf_duration_sec = duration;
     s.trigger_mode = "leading";
+    s.last_pair_sec = 900;
+    args{1} = s;
     args{2}.amplifier_interruptions = table();
+    timing = fit_physiology_alignment(measure_physiology_lags(args{:}),duration,1);
     if system == "HD-EEG"
         [offset,rate] = hd_sample_map(s,duration);
         first = s.eeg_start_sample + round(offset+rate*cut);
         x = args{2}.EEG.data;
-        args{2}.EEG.data = [x(:,1:first-1),x(:,first+10:end),zeros(size(x,1),10)];
+        lost = 310;
+        args{2}.EEG.data = [x(:,1:first-1),x(:,first+lost:end),zeros(size(x,1),lost)];
         args{2}.amplifier_interruptions = table(first,first+1,"paired", ...
             'VariableNames',{'disconnect_latency','reconnect_latency','pairing_status'});
-        expected = -10/rate;
+        expected = -lost/rate;
     else
         for c = 1:numel(args{6})
             fs = args{5}(c).samples_in_record/args{4}.data_record_duration;
             first = 1+((s.edf_start_sample-1)/args{3}.trigger_Fs+cut)*fs;
-            lost = fs*5/256;
+            lost = fs*160/256;
             x = args{6}{c}(:);
             args{6}{c} = [x(1:first-1);x(first+lost:end);zeros(lost,1)];
         end
-        expected = 5/256;
+        expected = 160/256;
     end
     w = measure_physiology_lags(args{:});
-    [checks,failure] = detect_physiology_interruptions(w,s,args{2},[0 duration]);
+    [checks,failure] = detect_physiology_interruptions(w,s,args{2},[0 duration],timing);
     verifyEqual(testCase,failure.identifier,'detect_physiology_interruptions:TimingJump')
     jumps = checks(checks.is_failure,:);
     verifyEqual(testCase,height(jumps),3)

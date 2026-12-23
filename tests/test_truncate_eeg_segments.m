@@ -33,6 +33,15 @@ verifySize(testCase, eeg_segment_data{2}, [11 3])
 verifyClass(testCase, eeg_segment_data{1}, 'single')
 end
 
+function testWorkingCardiacSourceDoesNotRescueFlatMappedSegment(testCase)
+input = make_eeg_input({'LA2','RD6','Lm','Rm'},12);
+input.EEG.data(1:2,8:12) = repmat([0;5],1,5);
+segments = table([1;8],[6;12], ...
+    'VariableNames',{'eeg_start_sample','eeg_end_sample'});
+verifyError(testCase,@()truncate_eeg_segments(segments,input,{'C3','M2'},{},true), ...
+    'truncate_eeg_segments:FlatSegment')
+end
+
 function testMissingMappedHdEegChannelFails(testCase)
 source_channel_names = { ...
     'L1', 'R1', 'LA2', 'RA2', 'LD6', ...

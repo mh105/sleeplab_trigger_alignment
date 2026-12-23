@@ -5,8 +5,9 @@ function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, chann
 % Fourth argument: 'auto' (default), 'full', or [start end] seconds per
 % matched segment. Only persistent terminal HD failure shortens auto checks.
 % Select continuous or leading trigger alignment from observed coverage.
-% Always apply and verify the physiological correction. Leading alignment
-% requires full-range checks because the trigger clock is extrapolated.
+% Apply one physiological correction over elapsed EDF time, preserving
+% the separate trigger clocks and sample bounds across amplifier breaks.
+% Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
 
@@ -66,7 +67,7 @@ progress_steps = { ...
     'EDF trigger channel loaded'; ...
     'HD-EEG data loaded'; ...
     'Clinical EDF data loaded'; ...
-    'Trigger clock and physiological timing validated'; ...
+    'Trigger clocks and required physiological checks completed'; ...
     'HD-EEG channels truncated'; ...
     'HD-EEG channels resampled'; ...
     'Aligned segments concatenated and padded'; ...
@@ -77,7 +78,7 @@ progress_step_count = numel(progress_steps);
 mark_step_done = @(step_i) fprintf('  [%s%s] %2d/%d  [done] %s\n', repmat('=', 1, step_i), repmat('-', 1, progress_step_count - step_i), step_i, progress_step_count, progress_steps{step_i});
 
 fprintf('\nAlignment checklist\n')
-fprintf('Physiological correction and verification required.\n')
+fprintf('Physiology: one EDF offset and drift, verified across the recording and by region.\n')
 fprintf('Usable range: %s\n',range_mode)
 fprintf('  [%s] %2d/%d  [ ] Ready\n', repmat('-', 1, progress_step_count), 0, progress_step_count)
 
@@ -139,13 +140,13 @@ usable_intervals = [zeros(height(matched_segments),1),matched_segments.edf_durat
 if range_mode == "auto"
     [usable_intervals, evidence] = detect_usable_range(matched_segments,eeg_input,channel_mapping);
     if isempty(evidence)
-        fprintf('AUTO usable range unchanged. Checking all matched segments in full.\n')
+        fprintf('AUTO usable range unchanged. No terminal HD failure detected.\n')
     else
         s = height(matched_segments);
         fprintf(['\n*** AUTO USABLE RANGE SHORTENED in segment %d ***\n' ...
             'At least %d HD sources abnormal continuously from %.2f min through the end of the recording.\n' ...
             'Usable range for physiology and voltage checks: first %.2f of %.2f minutes in this segment.\n' ...
-            'An exported EDF retains the unvalidated tail. Exclude it from analysis.\n\n'], ...
+            'Exclude the unvalidated interval from analysis.\n\n'], ...
             s,evidence.min_channels,evidence.onset_sec/60,evidence.cutoff_sec/60,evidence.duration_sec/60)
         h = plot_usable_range(evidence,subject_code,s);
         figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
@@ -166,6 +167,12 @@ range_report.usable_start_sec = usable_intervals(:,1);
 range_report.usable_end_sec = usable_intervals(:,2);
 range_report.auto_shortened = range_mode == "auto" & ...
     range_report.usable_end_sec < range_report.edf_duration_sec;
+range_report.physiology_window_sec = physiology_window_seconds(matched_segments);
+range_report.physiology_status = repmat("unfitted",height(matched_segments),1);
+range_report.recording_timing = repmat("pending",height(matched_segments),1);
+range_report.timing_error = strings(height(matched_segments),1);
+range_report.first_matched_edf_sample = 1+(matched_segments.edf_start_sample-1)*(edf_Fs/trigger_Fs);
+range_report.last_matched_edf_sample = 1+(matched_segments.edf_end_sample-1)*(edf_Fs/trigger_Fs);
 range_file = fullfile(clinical_directory,[subject_code '_usable_range_' execution_datetime '.csv']);
 writetable(range_report,range_file)
 fprintf('Usable ranges from each first matched trigger saved to %s\n',range_file)
@@ -176,127 +183,191 @@ if trigger_mode == "leading" && ~isequal(usable_intervals,[0 matched_segments.ed
          'A shortened usable range cannot validate that projection.'])
 end
 
-% 4.4-4.5) Measure residual delay on the fitted trigger clock before
-% substitution. Produce diagnostics for every segment even if one fails.
-assessment = cell(height(matched_segments),1);
-timing_figures = cell(1,height(matched_segments));
-measurements = cell(size(assessment));
-report_base = cell(size(assessment));
-first_failure = [];
-for s = 1:height(matched_segments)
+% 4.4) Measure on each trigger clock. No measurement or filter crosses a break.
+n_segments = height(matched_segments);
+measurements = cell(n_segments,1);
+report_base = cell(n_segments,1);
+polarities = zeros(n_segments,1);
+recording_base = fullfile(clinical_directory,[subject_code '_physiology_' execution_datetime]);
+for s = 1:n_segments
     segment = matched_segments(s,:);
     usable_sec = usable_intervals(s,:);
     trigger_residuals = segment_residuals{s};
-    [measurements{s}, channel_quality] = measure_physiology_lags( ...
-        segment, eeg_input, edf_input, header_all, signalHeader_all, ...
-        signalCell_all, channel_overrides, [], usable_sec);
-    % Select once per segment, before the interruption scan and the fit.
-    % The original peaks and delays remain available in the diagnostic CSV.
+    report_base{s} = sprintf('%s_seg%02d',recording_base,s);
+    writetable(trigger_residuals,[report_base{s} '_triggers.csv'])
+    physiology_window_sec = range_report.physiology_window_sec(s);
+    [measurements{s},channel_quality] = measure_physiology_lags(segment,eeg_input, ...
+        edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[],usable_sec);
     [measurements{s},ecg_polarity] = filter_ecg_polarity(measurements{s});
+    polarities(s) = ecg_polarity;
     ecg = measurements{s}(measurements{s}.pair == "ECG",:);
-    fprintf(['Segment %d ECG polarity %+.0f (0 = undecided). ' ...
+    fprintf(['Segment %d, %d s windows, ECG polarity %+.0f (0 = undecided). ' ...
         '%d accepted, %d opposite-polarity windows excluded.\n'], ...
-        s,ecg_polarity,nnz(ecg.status == "accepted"),nnz(ecg.status == "polarity mismatch"))
-    report_base{s} = fullfile(clinical_directory, sprintf( ...
-        '%s_physiology_%s_seg%02d',subject_code,execution_datetime,s));
+        s,physiology_window_sec,ecg_polarity,nnz(ecg.status == "accepted"), ...
+        nnz(ecg.status == "polarity mismatch"))
     writetable(measurements{s},[report_base{s} '.csv'])
     writetable(channel_quality,[report_base{s} '_channels.csv'])
-    writetable(trigger_residuals,[report_base{s} '_triggers.csv'])
-    fprintf('Segment %d physiology measurements saved to %s.csv\n',s,report_base{s})
     if ~isempty(channel_quality)
         fprintf('Segment %d channel checks before cross-correlation (window counts)\n',s)
         disp(groupsummary(channel_quality,{'pair','system','channel','status'}),false)
     end
-    timing = [];
-    rejection = '';
-    % Scan retained lag estimates first. A single global slope can absorb a
-    % timing step, especially when windows are missing around the break.
-    [interruptions,failure] = detect_physiology_interruptions( ...
-        measurements{s},segment,eeg_input,usable_sec);
-    writetable(interruptions,[report_base{s} '_interruptions.csv'])
-    if isempty(failure)
-        try
-            timing = fit_physiology_alignment(measurements{s},segment.edf_duration_sec,s,usable_sec);
-            timing.ecg_polarity = ecg_polarity;
-        catch exception
-            if ~startsWith(exception.identifier,'fit_physiology_alignment:')
-                rethrow(exception)
-            end
-            failure = exception;
-        end
-    end
-    if ~isempty(failure)
-        rejection = failure.message;
-        fprintf('\nRejected segment %d: %s\n',s,rejection)
-        if isempty(first_failure)
-            first_failure = failure;
-        end
-    end
-    if ~isempty(timing) && trigger_mode == "leading"
-        fprintf(['Projected trigger clock relative to clinical time: %+.3f ppm ' ...
-            '(%+.2f ms/hour), assuming the opening slope persists.\n'], ...
-            timing.drift_sec_per_sec*1e6,timing.drift_sec_per_sec*3.6e6)
-    end
-    assessment{s} = timing;
-    save([report_base{s} '.mat'],'segment','timing','rejection','trigger_residuals', ...
-        'channel_mapping','channel_quality','trigger_Fs','edf_Fs','trigger_mode','interruptions', ...
-        'range_mode','usable_sec','ecg_polarity')
-    h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec, ...
-        s,trigger_residuals,usable_sec,interruptions);
-    timing_figures{s} = save_and_track_alignment_figure(h, ...
-        clinical_directory,subject_code,4,sprintf('4_seg%02d_physiology',s));
+    save([report_base{s} '.mat'],'segment','trigger_residuals','channel_mapping', ...
+        'channel_quality','trigger_Fs','edf_Fs','trigger_mode','range_mode', ...
+        'usable_sec','ecg_polarity','physiology_window_sec')
 end
-if ~isempty(first_failure)
-    % Detector failures are constructed before saving the evidence.
-    throw(first_failure)
+
+% 4.5) One additional physiological correction across elapsed EDF time.
+[pooled,clock] = recording_physiology_windows(measurements,matched_segments,trigger_Fs,usable_intervals);
+range_report.start_sec = clock.start_sec;
+writetable(pooled,[recording_base '_windows.csv'])
+recording_fit = [];
+regions = table();
+failure = [];
+try
+    recording_fit = fit_physiology_alignment(pooled,clock.duration_sec,[],clock.usable_sec);
+catch exception
+    if ~startsWith(exception.identifier,'fit_physiology_alignment:')
+        rethrow(exception)
+    end
+    failure = exception;
+end
+if ~isempty(recording_fit)
+    correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
+    [regions,failure] = physiology_region_checks(pooled,recording_fit,n_segments);
+    writetable(regions,[recording_base '_regions.csv'])
+    disp(regions(regions.pair == recording_fit.reference | regions.status == "review" | ...
+        regions.is_failure,:),false)
+    range_report.reference_windows = regions.n(regions.kind == "segment" & ...
+        regions.pair == recording_fit.reference);
+    range_report.physiology_status(:) = "pending verification";
+    range_report.physiology_status(range_report.reference_windows == 0) = "projected";
+end
+timing_figures = cell(1,n_segments);
+for s = 1:n_segments
+    segment = matched_segments(s,:);
+    usable_sec = usable_intervals(s,:);
+    timing = [];
+    interruptions = [];
+    if ~isempty(recording_fit)
+        timing = correction(s);
+        fprintf('Segment %d at EDF +%.2f min, local advance %+.2f ms, drift %+.3f ppm.\n', ...
+            s,clock.start_sec(s)/60,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
+        if range_report.reference_windows(s) == 0
+            fprintf('  Projected from the recording-wide clock. No local %s windows.\n',timing.reference)
+        end
+        [interruptions,interruption_failure] = detect_physiology_interruptions( ...
+            measurements{s},segment,eeg_input,usable_sec,timing);
+        writetable(interruptions,[report_base{s} '_interruptions.csv'])
+        if ~isempty(interruption_failure)
+            failure = interruption_failure;
+        end
+    end
+    save([report_base{s} '.mat'],'timing','interruptions','-append')
+    h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec, ...
+        s,segment_residuals{s},usable_sec,interruptions);
+    timing_figures{s} = save_and_track_alignment_figure(h,clinical_directory, ...
+        subject_code,4,sprintf('4_seg%02d_physiology',s));
 end
 figure_cleanup = [figure_cleanup timing_figures];
+if ~isempty(failure)
+    range_report.recording_timing(:) = "rejected";
+    range_report.timing_error(:) = string(failure.identifier);
+end
+writetable(range_report,range_file)
+save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals')
+if ~isempty(failure)
+    throw(failure)
+end
 mark_step_done(4);
 
 %% Truncate relevant HD-EEG channels to within segment sample bounds
-% Keep native HD cardiac activity through the same resampling pass when
-% it supported an estimate. It is never substituted into the EDF.
-include_cardiac = any(cellfun(@(fit) any(fit.support == "ECG"),assessment));
-[eeg_segment_data, resampling_names] = truncate_eeg_segments(matched_segments, ...
-    eeg_input, aligned_eeg_channel_names, channel_overrides, include_cardiac);
+% Preserve every trigger-supported segment, including those without local
+% measurements. Native cardiac activity is only for checking delivery.
+% ECG may be the only local support for a projected interval even if it
+% does not have enough observations to fit the whole recording.
+include_cardiac = any(pooled.pair == "ECG" & pooled.status == "accepted");
+[eeg_segment_data,resampling_names] = truncate_eeg_segments(matched_segments, ...
+    eeg_input,aligned_eeg_channel_names,channel_overrides,include_cardiac);
 mark_step_done(5);
 
 %% Resample HD-EEG signal into EDF sampling rate
-% Compose each fitted trigger clock with any physiological timing adjustment.
-[resampled_eeg_segment_data, resampling_figure_handles, valid_ranges] = ...
-    resample_eeg_segments(eeg_segment_data, matched_segments, edf_input, ...
-    resampling_names, true, vertcat(assessment{:}));
-figure_cleanup{end + 1} = save_and_track_alignment_figure(reshape([resampling_figure_handles.trace(:).'; resampling_figure_handles.spectrum(:).'], [], 1), clinical_directory, subject_code, 6, reshape([compose("seg%02d_1_trace", 1:height(matched_segments)); compose("seg%02d_2_spectrum", 1:height(matched_segments))], [], 1));
-% Verify the actual delivered samples while the channels are still separate.
-% Write evidence before the final gate so a failed check remains inspectable.
-for s = 1:height(matched_segments)
-    segment = matched_segments(s,:);
-    usable_sec = usable_intervals(s,:);
+[resampled_eeg_segment_data,resampling_figure_handles,valid_ranges] = ...
+    resample_eeg_segments(eeg_segment_data,matched_segments,edf_input,resampling_names,true,correction);
+ids = matched_segments.segment_index.';
+figure_cleanup{end+1} = save_and_track_alignment_figure( ...
+    reshape([resampling_figure_handles.trace(:).';resampling_figure_handles.spectrum(:).'],[],1), ...
+    clinical_directory,subject_code,6,reshape([compose("seg%02d_1_trace",ids); ...
+    compose("seg%02d_2_spectrum",ids)],[],1));
+
+% Remeasure the delivered signals using the same windows and ECG polarity.
+% Filtering and edge masks stay local. The acceptance criteria apply once.
+remeasured = cell(n_segments,1);
+for s = 1:n_segments
     valid_range = valid_ranges(s,:);
+    save([report_base{s} '.mat'],'valid_range','-append')
     delivered.data = resampled_eeg_segment_data{s};
     delivered.labels = resampling_names;
     delivered.valid_range = valid_range;
-    after = measure_physiology_lags(segment, [], edf_input, header_all, ...
-        signalHeader_all, signalCell_all, {}, delivered, usable_sec);
-    after = filter_ecg_polarity(after,assessment{s}.ecg_polarity);
+    after = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
+        signalHeader_all,signalCell_all,{},delivered,usable_intervals(s,:));
     clear delivered
-    writetable(after,[report_base{s} '_delivered.csv'])
-    save([report_base{s} '.mat'],'valid_range','-append')
-    delivery = verify_physiology_alignment(measurements{s},after, ...
-        assessment{s},segment.edf_duration_sec,s,usable_sec);
-    save([report_base{s} '.mat'],'delivery','-append')
+    remeasured{s} = filter_ecg_polarity(after,polarities(s));
+    writetable(remeasured{s},[report_base{s} '_delivered.csv'])
     if include_cardiac
         resampled_eeg_segment_data{s}(end,:) = [];
     end
 end
+after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usable_intervals);
+[delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
+    clock.duration_sec,[],clock.usable_sec);
+[delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
+if isempty(failure)
+    failure = regional_failure;
+end
+if trigger_mode == "leading"
+    % Leading alignment has exactly one segment. Its elapsed EDF times
+    % are already local, and the expected delay after resampling is zero.
+    zero = struct('offset_sec',0,'drift_sec_per_sec',0);
+    [projected_checks,projected_failure] = detect_physiology_interruptions( ...
+        confirmed,matched_segments,eeg_input,clock.usable_sec,zero);
+    writetable(projected_checks,[recording_base '_delivered_interruptions.csv'])
+    if ~isempty(projected_failure)
+        failure = projected_failure;
+    end
+end
+writetable(confirmed,[recording_base '_delivered.csv'])
+writetable(delivered_regions,[recording_base '_delivered_regions.csv'])
+disp(delivered_regions(delivered_regions.pair == recording_fit.reference | ...
+    delivered_regions.status == "review" | delivered_regions.is_failure,:),false)
+local = delivered_regions(delivered_regions.kind == "segment" & ...
+    delivered_regions.pair == recording_fit.reference,:);
+range_report.confirmed_windows = local.n;
+if isempty(failure)
+    range_report.recording_timing(:) = "verified";
+else
+    range_report.recording_timing(:) = "rejected";
+    range_report.timing_error(:) = string(failure.identifier);
+end
+range_report.physiology_status = local.status;
+range_report.physiology_status(local.n == 0) = "projected";
+for s = 1:n_segments
+    physiology_status = range_report.physiology_status(s);
+    segment_delivery = local(s,:);
+    fprintf('Segment %d, %d confirmed %s windows. Timing status: %s.\n', ...
+        s,local.n(s),recording_fit.reference,physiology_status)
+    save([report_base{s} '.mat'],'segment_delivery','physiology_status','-append')
+end
+writetable(range_report,range_file)
+save([recording_base '.mat'],'delivery','delivered_regions','failure','-append')
+if ~isempty(failure)
+    throw(failure)
+end
 mark_step_done(6);
 
 %% Concatenate matched segments with zero padding to the same length as the entire EDF length
-% Keep the supported sample mask distinct from the selected QA interval.
-[aligned_eeg_data, matched_edf_sample_mask] = concatenate_eeg_segments( ...
-    resampled_eeg_segment_data, matched_segments, edf_input, ...
-    aligned_eeg_channel_names, valid_ranges);
-[usable_edf_sample_mask, sample_bounds] = usable_edf_mask( ...
+[aligned_eeg_data,matched_edf_sample_mask] = concatenate_eeg_segments( ...
+    resampled_eeg_segment_data,matched_segments,edf_input,aligned_eeg_channel_names,valid_ranges);
+[usable_edf_sample_mask,sample_bounds] = usable_edf_mask( ...
     matched_edf_sample_mask,matched_segments,edf_input,usable_intervals);
 range_report.first_usable_edf_sample = sample_bounds(:,1);
 range_report.last_usable_edf_sample = sample_bounds(:,2);

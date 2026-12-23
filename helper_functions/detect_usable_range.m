@@ -55,7 +55,8 @@ end
 onset_sec = (onset*fs-offset)/rate;
 cutoff = 60*floor((onset_sec-guard_sec)/60);
 % ECG from Lm-Rm can survive failure of all mapped output sources.
-% A flat recording could otherwise pass both ECG and voltage checks.
+% Missing timing evidence alone is allowed. A segment with no usable
+% mapped HD data is unsafe even when the common clock is well supported.
 assert(cutoff > 0 && any(bad_count(1:floor((cutoff*rate+offset)/fs)) < min_channels), ...
     'detect_usable_range:NoUsableData', ...
     'Terminal HD failure leaves no usable data in the final segment. Review the recording.')

@@ -1,65 +1,77 @@
-function [checks, failure] = detect_physiology_interruptions(windows, segment, eeg_input, usable_sec)
-%DETECT_PHYSIOLOGY_INTERRUPTIONS Check local delay changes before fitting drift.
-% Inputs cover USABLE_SEC. Times of local comparisons are accepted window
-% centers in seconds from the first segment trigger. The checked bracket
-% cannot identify the exact break time. Compare each pair separately so
-% changing the available modality cannot create a jump.
+function [checks, failure] = detect_physiology_interruptions(windows, segment, eeg_input, usable_sec, timing)
+%DETECT_PHYSIOLOGY_INTERRUPTIONS Check the transition to projected trigger time and its tail.
+% WINDOWS contains the original accepted and rejected lags. TIMING is the
+% recording-wide correction expressed from this segment's first trigger.
+% A bracket between window centers cannot locate the exact break time.
 % Return failures for the caller to raise after saving diagnostic evidence.
 % No change to sample indices or elapsed time is made here.
 
-limits.step = 0.015;        % seconds, as in fit_physiology_alignment
+checks = empty_checks(0);
+failure = [];
+if segment.trigger_mode == "continuous"
+    % The trigger matcher checks intervals, markers and re-locks here.
+    % Recording-wide residual checks still apply to observed intervals.
+    return
+end
+assert(segment.trigger_mode == "leading" && ...
+    ismember('last_pair_sec',segment.Properties.VariableNames) && ...
+    segment.last_pair_sec >= usable_sec(1) && segment.last_pair_sec < usable_sec(2), ...
+    'detect_physiology_interruptions:InvalidProjection', ...
+    'Leading alignment requires the last observed pair and the projected interval.')
+last_pair = segment.last_pair_sec;
+limits.step = 0.050;        % provisional minimum material step, seconds
+limits.drift = 0.010/diff(usable_sec); % block-deletion stability allowance per second
 limits.local = 30*60;       % maximum span on either side, in seconds
 limits.gap = 30*60;         % maximum unsupported center gap for coverage checks
-limits.edge = 10*60;        % maximum unsupported leading or trailing edge
-limits.search = 3;          % consecutive minutes at a lag search boundary
-failure = [];
+limits.edge = 10*60;        % maximum unsupported edge of projection
+limits.window_sec = physiology_window_seconds(segment);
+limits.search = 3*60/limits.window_sec; % three consecutive minutes at a lag search boundary
 accepted = windows.status == "accepted" & isfinite(windows.delay_sec);
-checks = empty_checks(0);
 for pair = unique(windows.pair(accepted))'
     part = sortrows(windows(accepted & windows.pair == pair,:),'time_sec');
-    checks = [checks; compare_flanks(part,limits)]; %#ok<AGROW>
+    residual = part.delay_sec - (timing.offset_sec + timing.drift_sec_per_sec*part.time_sec);
+    checks = [checks; compare_flanks(part,residual,last_pair,limits)]; %#ok<AGROW>
 end
-leading = ismember('trigger_mode',segment.Properties.VariableNames) && segment.trigger_mode == "leading";
-excluded = windows.time_sec(windows.pair == "ECG" & windows.status == "polarity mismatch");
-if leading
-    % Beyond the last paired trigger, disappearance of *all* timing evidence
-    % can also mean a jump larger than the +/-2 s lag search.
-    checks = [checks; check_coverage(windows,accepted,usable_sec,limits)];
-    % Continuous matching splits at known disconnects. A single projected
-    % segment cannot safely carry an unsolved amplifier interruption.
-    if ~any(checks.is_failure)
-        [marker,span] = amplifier_status(segment,eeg_input,usable_sec,0);
-        if ~isempty(span)
-            row = empty_checks(1);
-            row.pair = "HD-EEG";
-            row.before_sec = span(1);
-            row.after_sec = span(2);
-            row.gap_sec = diff(span);
-            row.status = "amplifier marker";
-            row.is_failure = true;
-            row.amplifier_status = marker;
-            row.marker_suggests = "HD-EEG";
-            row.suspected_system = "HD-EEG";
-            checks = [checks; row];
-        end
-    end
-elseif ~isempty(excluded)
-    % Continuous triggers still anchor the clock. Guard only unsupported
-    % gaps spanning discarded ECG evidence. Either EOG can cover the gap.
-    gaps = check_coverage(windows,accepted,usable_sec,limits);
-    gaps = gaps(gaps.status == "coverage gap",:);
-    for k = 1:height(gaps)
-        if any(excluded > gaps.before_sec(k) & excluded < gaps.after_sec(k))
-            checks = [checks; gaps(k,:)]; %#ok<AGROW>
-        end
+% Require a comparable pair on both sides of the last observed trigger.
+% Alternating modalities cannot by themselves establish continuity here.
+bridge = checks.before_sec <= last_pair & checks.after_sec > last_pair & ...
+    checks.n_per_side >= 3 & checks.gap_sec <= limits.gap;
+coverage = check_coverage(windows,accepted,[last_pair usable_sec(2)],limits);
+if ~any(bridge) && ~any(coverage.before_sec == last_pair)
+    row = empty_checks(1);
+    row.pair = "all";
+    row.before_sec = last_pair;
+    row.after_sec = min(last_pair+limits.edge,usable_sec(2));
+    row.gap_sec = row.after_sec-row.before_sec;
+    row.status = "unverified transition";
+    row.is_failure = true;
+    coverage = [row; coverage];
+end
+checks = [checks; coverage];
+% Leading alignment has no re-lock mechanism. A recorded interruption
+% anywhere in this segment blocks export even inside a short signal gap.
+if ~any(checks.is_failure)
+    [marker,span] = amplifier_status(segment,eeg_input,usable_sec,0);
+    if ~isempty(span)
+        row = empty_checks(1);
+        row.pair = "HD-EEG";
+        row.before_sec = span(1);
+        row.after_sec = span(2);
+        row.gap_sec = diff(span);
+        row.status = "amplifier marker";
+        row.is_failure = true;
+        row.amplifier_status = marker;
+        row.marker_suggests = "HD-EEG";
+        row.suspected_system = "HD-EEG";
+        checks = [checks; row];
     end
 end
 
 for k = find(checks.is_failure & checks.status ~= "amplifier marker")'
-    % A mixed minute may still yield a peak. Allow half a window plus
+    % A mixed window may still yield a peak. Allow half a window plus
     % the lag search radius, clipped to this segment.
     checks.amplifier_status(k) = amplifier_status(segment,eeg_input, ...
-        [checks.before_sec(k),checks.after_sec(k)],32);
+        [checks.before_sec(k),checks.after_sec(k)],limits.window_sec/2 + 2);
     checks.suspected_system(k) = "uncertain";
     if checks.status(k) == "jump"
         % Record the marker-based hypothesis and the independent prediction
@@ -104,18 +116,26 @@ elseif any(checks.is_failure)
 end
 end
 
-function rows = compare_flanks(part,limits)
+function rows = compare_flanks(part,y,last_pair,limits)
 t = part.time_sec;
-y = part.delay_sec;
-rows = empty_checks(max(0,numel(t)-5));
+% Include two preceding splits when locating a candidate. Otherwise a
+% change entirely inside the measured interval can leak into the first
+% projected bracket through the three-window medians below.
+first = find(t > last_pair,1);
+if isempty(first)
+    rows = empty_checks(0);
+    return
+end
+splits = max(3,first-3):numel(t)-3;
+rows = empty_checks(numel(splits));
 score = inf(height(rows),1);
-for k = 3:numel(t)-3
-    r = k-2;
+for r = 1:numel(splits)
+    k = splits(r);
     rows.pair(r) = part.pair(k);
     rows.before_sec(r) = t(k);
     rows.after_sec(r) = t(k+1);
     rows.gap_sec(r) = t(k+1)-t(k);
-    n = min([10,k,numel(t)-k]);
+    n = min([8,k,numel(t)-k]);
     while n >= 3 && (t(k)-t(k-n+1) > limits.local || t(k+n)-t(k+1) > limits.local)
         n = n-1;
     end
@@ -123,19 +143,23 @@ for k = 3:numel(t)-3
         rows.status(r) = "sparse";
         continue
     end
-    rows.n_per_side(r) = min(n,8);
-    [step,slope] = local_step(t,y,k,min(n,8));
+    % Check the residual contrast directly under the recording-wide fit.
+    % A second model allows a level change and a shared residual slope.
+    % Its slope alone would cancel any previously applied global drift.
+    direct = median(y(k+1:k+3))-median(y(k-2:k));
+    [step,slope,gain] = local_step(t,y,k,n);
+    threshold = limits.step + limits.drift*rows.gap_sec(r);
+    rows.n_per_side(r) = n;
     rows.step_sec(r) = step;
-    if abs(step) <= limits.step + 10*eps
+    rows.residual_change_sec(r) = direct;
+    rows.loss_reduction_sec(r) = gain;
+    rows.threshold_sec(r) = threshold;
+    if abs(direct) <= threshold
         continue
     end
-    % Check persistence across different flank lengths. A single extreme
-    % lag should not dictate the offset on either side. Across an unobserved
-    % interval even a small slope error can resemble an abrupt change.
-    short = local_step(t,y,k,min(n,5));
-    long = local_step(t,y,k,n);
-    if sign(step)*short > limits.step/2 && sign(step)*long > limits.step/2 && ...
-            abs(short-long) <= limits.step
+    % Reserve device attribution for a persistent change improving the
+    % median absolute error by at least half the minimum step's ideal gain.
+    if n > 3 && sign(direct)*step > threshold && gain > threshold/4
         rows.status(r) = "jump";
     else
         rows.status(r) = "unresolved";
@@ -148,7 +172,7 @@ end
 % device hypotheses to the same candidate.
 candidates = find(isfinite(score));
 if ~isempty(candidates)
-    cuts = [0; find(diff(candidates)>1 | diff(sign(rows.step_sec(candidates)))~=0); numel(candidates)];
+    cuts = [0; find(diff(candidates)>1 | diff(sign(rows.residual_change_sec(candidates)))~=0); numel(candidates)];
     for i = 1:numel(cuts)-1
         group = candidates(cuts(i)+1:cuts(i+1));
         supported = group(rows.status(group) == "jump");
@@ -161,9 +185,10 @@ if ~isempty(candidates)
         rows.status(group(group~=chosen)) = "neighbor";
     end
 end
+rows = rows(rows.after_sec > last_pair,:);
 end
 
-function [step,slope] = local_step(t,y,k,n)
+function [step,slope,gain] = local_step(t,y,k,n)
 % The common Theil-Sen slope uses only differences on the same side.
 % Including cross-gap differences would bias the slope towards the step.
 [i,j] = find(triu(true(n),1));
@@ -172,24 +197,35 @@ j = [j+k-n; j+k];
 slope = median((y(j)-y(i))./(t(j)-t(i)));
 idx = (k-n+1):(k+n);
 z = y(idx)-slope*(t(idx)-t(k));
-step = median(z(n+1:end))-median(z(1:n));
+left = median(z(1:n));
+right = median(z(n+1:end));
+step = right-left;
+% Permit a pair-specific constant bias under either hypothesis.
+single_error = median(abs(y(idx)-median(y(idx))));
+step_error = median(abs([z(1:n)-left; z(n+1:end)-right]));
+gain = single_error-step_error;
 end
 
-function rows = check_coverage(windows,accepted,usable_sec,limits)
-% A reliable window from any modality supports that time. The final fit
-% still requires one pair with adequate coverage across the whole range.
-t = unique(windows.time_sec(accepted));
-edges = [usable_sec(1); t; usable_sec(2)];
+function rows = check_coverage(windows,accepted,projection,limits)
+% A reliable window from any modality supports that time. The global fit
+% already requires one pair with adequate coverage across the whole range.
+observed = unique(windows.time_sec(accepted));
+t = observed(observed > projection(1));
+edges = [projection(1); t; projection(2)];
 gap = diff(edges);
 threshold = repmat(limits.gap,size(gap));
 threshold([1 end]) = limits.edge;
 idx = find(gap > threshold);
+if isempty(t)
+    idx = 1;
+end
 first = edges(idx);
 last = edges(idx+1);
-missing = setdiff(windows.time_sec(windows.status == "search limit"),t);
+% Include a run already underway when paired triggers ended.
+missing = setdiff(windows.time_sec(windows.status == "search limit"),observed);
 if ~isempty(missing)
-    edge = [0; find(diff(missing)>60); numel(missing)];
-    runs = find(diff(edge)>=limits.search);
+    edge = [0; find(diff(missing)>limits.window_sec); numel(missing)];
+    runs = find(diff(edge)>=limits.search & missing(edge(2:end)) > projection(1));
     first = [first; missing(edge(runs)+1)];
     last = [last; missing(edge(runs+1))];
 end
@@ -247,4 +283,7 @@ rows = table(label,number,number,number,number,number,repmat("ok",n,1), ...
     label,label,label,label,false(n,1),'VariableNames', ...
     {'pair','before_sec','after_sec','gap_sec','n_per_side','step_sec', ...
     'status','amplifier_status','marker_suggests','sign_suggests','suspected_system','is_failure'});
+rows.residual_change_sec = number;
+rows.loss_reduction_sec = number;
+rows.threshold_sec = number;
 end

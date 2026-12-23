@@ -1,8 +1,9 @@
 function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
     header, signal_headers, signals, overrides, resampled, usable_sec)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
-% Each measurement uses a 60 s window, with 3 s of same-segment padding
-% on both sides for the filters. Positive delays mean HD appears late.
+% Each measurement has 3 s of same-segment filter padding on both sides.
+% Use disjoint 30 s windows for short segments and 60 s otherwise.
+% Positive delays mean HD appears late.
 % This is a measurement pass only. No resampled signal enters the output EDF.
 % For delivery checks, RESAMPLED supplies the actual Step 6 data, labels
 % and valid_range. The raw EEG and overrides are then unused.
@@ -37,11 +38,14 @@ else
     % Leave the high-pass filter transients and zero-filled edges out.
     bounds = resampled.valid_range + [60 -60]*fs;
 end
-n = max(0, floor((duration - 6) / 60));
+window_sec = physiology_window_seconds(segment);
+half = window_sec/2;
+padded_half = half + 3;
+n = max(0, floor((duration - 6) / window_sec));
 % Spread the spare seconds evenly before and after the measurement windows.
-centers = round(((duration - n*60)/2 + (0:n-1)'*60 + 30)*fs) / fs;
+centers = round(((duration - n*window_sec)/2 + (0:n-1)'*window_sec + half)*fs) / fs;
 if nargin >= 9
-    centers = centers(centers-33 >= usable_sec(1) & centers+33 <= usable_sec(2));
+    centers = centers(centers-padded_half >= usable_sec(1) & centers+padded_half <= usable_sec(2));
     n = numel(centers);
 end
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
@@ -100,15 +104,15 @@ for p = 1:3
         inputs = (w-1)*count + (1:count);
         t = centers(w);
         % All indices below are zero-based until the actual array lookup.
-        k0 = ceil(source_offset + (t-33)*hd_rate);
-        k1 = floor(source_offset + (t+33)*hd_rate);
+        k0 = ceil(source_offset + (t-padded_half)*hd_rate);
+        k1 = floor(source_offset + (t+padded_half)*hd_rate);
         if first+k0 < bounds(1) || first+k1 > bounds(2)
             windows.status(row) = "edge";
             quality{p}.status(inputs) = "edge";
             continue
         end
         hd = double(data(h,first+(k0:k1)));
-        idx = round((start_sec+t-33)*rate) + (1:66*rate);
+        idx = round((start_sec+t-padded_half)*rate) + (1:(window_sec+6)*rate);
         clinical = zeros(numel(e),numel(idx));
         for c = 1:numel(e)
             clinical(c,:) = double(signals{e(c)}(idx));
@@ -130,9 +134,9 @@ for p = 1:3
             y = y-clinical(2,:);
         end
         y = filtfilt(esos,egain,y);
-        position = source_offset + ((t-30) + (0:60*fs-1)/fs)*hd_rate - k0;
+        position = source_offset + ((t-half) + (0:window_sec*fs-1)/fs)*hd_rate - k0;
         x = interp1(0:numel(x)-1,x,position,'linear');
-        y = y(1+3*rate : rate/fs : 63*rate);
+        y = y(1+3*rate : rate/fs : (window_sec+3)*rate);
         x = normalize_window(x);
         y = normalize_window(y);
         if isempty(x) || isempty(y)

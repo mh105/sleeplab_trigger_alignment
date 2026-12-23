@@ -77,6 +77,20 @@ for onset = [0 75]
 end
 end
 
+function testFullyFailedShortSegmentCannotInheritTiming(testCase)
+[segment,input,mapping] = fixture();
+segment.trigger_mode = "continuous";
+segment.eeg_end_sample = input.first+840*input.Fs;
+segment.eeg_duration_sec = 840;
+segment.edf_duration_sec = 840;
+hd = fail_from(input,0,11);
+verifyError(testCase,@()detect_usable_range(segment,hd,mapping), ...
+    'detect_usable_range:NoUsableData')
+segment.trigger_mode = "leading";
+verifyError(testCase,@()detect_usable_range(segment,hd,mapping), ...
+    'detect_usable_range:NoUsableData')
+end
+
 function testSampleMaskRespectsEdgesGapsAndFractionalSeconds(testCase)
 segments = table([3;15],[4;3],'VariableNames',{'edf_start_sample','edf_duration_sec'});
 edf = struct('Fs',4,'trigger_Fs',2);
