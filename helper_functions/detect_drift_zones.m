@@ -1,0 +1,64 @@
+function candidates = detect_drift_zones(windows)
+%DETECT_DRIFT_ZONES Locate persistent changes in the physiological delay.
+% Use only original, accepted measurements on the elapsed EDF clock. Never
+% contrast across a restart or between channels. The centers suggest where
+% to remeasure, not how to correct any sample.
+candidates = table('Size',[0 5],'VariableTypes',{'double','string','double','double','double'}, ...
+    'VariableNames',{'segment','pair','center_sec','contrast_sec','lag_sec'});
+good = windows.status == "accepted" & isfinite(windows.delay_sec);
+for s = unique(windows.segment(good))'
+    part = windows(good & windows.segment==s,:);
+    for pair = unique(part.pair)'
+        w = sortrows(part(part.pair==pair,:),'time_sec');
+        if height(w)<10, continue, end
+        [center,change,lag] = scan(w.time_sec,w.delay_sec);
+        for k = 1:numel(center)
+            candidates(end+1,:) = {s,pair,center(k),change(k),lag(k)}; %#ok<AGROW>
+        end
+    end
+end
+% Different modalities can suggest the same region. Remeasure all pairs
+% there once. Distinct nearby transitions need review during refinement.
+candidates = sortrows(candidates,'center_sec');
+end
+
+function [center,change,lag] = scan(t,y)
+% Differences about ten minutes apart give an ordinary rate estimate even
+% when a change would bias a provisional recording-wide line.
+center = []; change = []; lag = [];
+j = interp1(t,1:numel(t),t+600,'nearest',NaN);
+i = find(isfinite(j) & j>(1:numel(t))');
+if isempty(i), return, end
+j = j(i);
+rate = median((y(j)-y(i))./(t(j)-t(i)));
+r = y-rate*(t-t(1));
+noise = median(abs(diff(r))); % close to one SD for independent Gaussian errors
+limit = max(0.008,5*noise);
+% Five-minute medians separated by six minutes. Require at least three
+% observations per flank, a stable level there and repeated contrasts.
+grid = (ceil((t(1)+300)/30)*30:30:t(end)-300)';
+delta = zeros(size(grid));
+mid = delta;
+for k = 1:numel(grid)
+    d = t-grid(k);
+    left = d>=-480 & d< -180;
+    right = d>=180 & d<480;
+    if nnz(left)<3 || nnz(right)<3, continue, end
+    a = median(r(left)); b = median(r(right));
+    spread = max(median(abs(r(left)-a)),median(abs(r(right)-b)));
+    if abs(b-a) >= max(limit,3*spread)
+        delta(k) = b-a;
+        mid(k) = (a+b)/2+rate*(grid(k)-t(1));
+    end
+end
+edges = [0;find(diff(sign(delta))~=0);numel(delta)];
+for k = 1:numel(edges)-1
+    idx = edges(k)+1:edges(k+1);
+    if numel(idx)<3 || ~delta(idx(1)), continue, end
+    plateau = idx(abs(delta(idx))>=0.85*max(abs(delta(idx))));
+    peak = plateau(ceil(end/2));
+    center(end+1) = grid(peak); %#ok<AGROW>
+    change(end+1) = delta(peak); %#ok<AGROW>
+    lag(end+1) = mid(peak); %#ok<AGROW>
+end
+end
