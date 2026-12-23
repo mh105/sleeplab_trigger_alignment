@@ -68,7 +68,7 @@ verifyError(testCase,@()fit_physiology_alignment(bad,1094,3), ...
 end
 
 function testSignedSubsampleDelayAndPolarity(testCase)
-for config = [64, 0.5667; 128, -0.2833].'
+for config = [64, 0.5667; 128, -0.2833; 64, -2.23; 128, 2.34].'
     args = make_fixture(config(1), 126, config(2), 0);
     w = measure_physiology_lags(args{:});
     verifyEqual(testCase, w.time_sec, repelem([33; 93], 3))
@@ -76,6 +76,14 @@ for config = [64, 0.5667; 128, -0.2833].'
     verifyEqual(testCase, w.status, repmat("accepted", 6, 1))
     verifyEqual(testCase, sign(w.peak_r), repmat([-1; -1; 1], 2, 1))
     verifyEqual(testCase, w.delay_sec, repmat(config(2), 6, 1), 'AbsTol', 0.001)
+end
+end
+
+function testRejectPeaksAtSearchBoundary(testCase)
+for shift = [-2.5 2.5]
+    args = make_fixture(128,66,shift,0);
+    w = measure_physiology_lags(args{:});
+    verifyEqual(testCase,w.status,repmat("search limit",3,1))
 end
 end
 

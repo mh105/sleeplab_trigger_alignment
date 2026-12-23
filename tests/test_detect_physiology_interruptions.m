@@ -219,12 +219,12 @@ verifyEqual(testCase,checks.status(checks.is_failure),"search loss")
 
 w.status(:) = "accepted";
 w.delay_sec(19:end) = w.delay_sec(19:end) - 0.620;
-% A 30 s window includes a marker up to 15 + 2 s past its center.
-for delta = [16 18]
+% A 30 s window includes a marker up to 15 + 2.5 s past its center.
+for delta = [17.25 17.75]
     eeg.amplifier_interruptions = marker(seg,w.time_sec(19)+delta);
     [checks,~] = detect_physiology_interruptions(w,seg,eeg,[0 1094],timing);
     expected = ["paired","absent"];
-    verifyEqual(testCase,checks.amplifier_status(checks.is_failure),expected(1+(delta>17)))
+    verifyEqual(testCase,checks.amplifier_status(checks.is_failure),expected(1+(delta>17.5)))
 end
 end
 

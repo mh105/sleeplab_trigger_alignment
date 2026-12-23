@@ -24,7 +24,7 @@ limits.stability = 0.010;       % seconds at either endpoint or across interval
 limits.negligible = 0.005;      % maximum change for an offset-only fit
 limits.prediction = 0.015;      % 95th percentile held-out error, seconds
 limits.agreement = 0.015;       % disagreement in seconds
-limits.search_margin = 1.95;    % keep fitted line inside +/- 2 s search
+limits.max_delay = physiology_search_seconds() - 0.050; % 50 ms inside the search
 limits.ecg_only = 1.0;          % larger absolute delays require EOG corroboration
 
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
@@ -205,7 +205,7 @@ elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
         '%s %s cannot distinguish drift from zero within %.1f ms.', ...
         label,pair,limits.negligible*1000)
 end
-if max(abs([line(1),sum(line)])) > limits.search_margin
+if max(abs([line(1),sum(line)])) > limits.max_delay
     error('fit_physiology_alignment:SearchLimit', ...
         '%s %s delay approaches the lag search boundary.',label,pair)
 end

@@ -71,7 +71,7 @@ for k = find(checks.is_failure & checks.status ~= "amplifier marker")'
     % A mixed window may still yield a peak. Allow half a window plus
     % the lag search radius, clipped to this segment.
     checks.amplifier_status(k) = amplifier_status(segment,eeg_input, ...
-        [checks.before_sec(k),checks.after_sec(k)],limits.window_sec/2 + 2);
+        [checks.before_sec(k),checks.after_sec(k)],limits.window_sec/2 + physiology_search_seconds());
     checks.suspected_system(k) = "uncertain";
     if checks.status(k) == "jump"
         % Record the marker-based hypothesis and the independent prediction

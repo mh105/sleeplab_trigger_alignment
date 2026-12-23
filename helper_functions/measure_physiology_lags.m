@@ -17,6 +17,7 @@ edf_labels = {'E1','M2','E2','ECG II'};
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
 start_sec = (segment.edf_start_sample - 1) / edf_input.trigger_Fs;
 fs = edf_input.Fs;
+search_samples = round(physiology_search_seconds()*fs);
 if nargin < 8 || isempty(resampled)
     mapping = get_hd_eeg_channel_mapping(overrides);
     [~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
@@ -143,7 +144,7 @@ for p = 1:3
             windows.status(row) = "flat difference";
             continue
         end
-        [r, lags] = xcorr(x,y,2*fs,'coeff');
+        [r, lags] = xcorr(x,y,search_samples,'coeff');
         mag = abs(r);
         [peak,i] = max(mag);
         distance = abs(lags-lags(i))/fs;

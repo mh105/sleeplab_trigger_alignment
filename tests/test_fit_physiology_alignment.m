@@ -161,9 +161,14 @@ verifyError(testCase,@()fit_physiology_alignment([ecg;eye],6000,[]), ...
 end
 
 function testNearSearchLimit(testCase)
-eye = observations("EOG_M2",-1.94,-0.03);
-verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...
-    'fit_physiology_alignment:SearchLimit')
+for direction = [-1 1]
+    eye = observations("EOG_M2",direction*2.45,0);
+    fit = fit_physiology_alignment(eye,6000,[]);
+    verifyEqual(testCase,fit.offset_sec,direction*2.45)
+    eye = observations("EOG_M2",direction*2.44,direction*0.011);
+    verifyError(testCase,@()fit_physiology_alignment(eye,6000,[]), ...
+        'fit_physiology_alignment:SearchLimit')
+end
 end
 
 function testFailedComparisonReportedAlongsideReliableReference(testCase)

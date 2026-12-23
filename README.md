@@ -660,7 +660,8 @@ can remain usable even if M2 fails. Step 8 still decides whether to replace
 the clinical mastoids using the final supported samples inside the usable range.
 Forward-backward filters run at the native rates before comparison on the
 256 Hz grid. Clinical rates come from the EDF header and must be integer
-multiples of 256 Hz. Each pair searches ±2 s independently. The absolute
+multiples of 256 Hz. Each pair searches ±2.5 s independently, both before
+and after resampling. The absolute
 peak must clear its threshold and be at least 1.5 times the best competitor
 more than 150 ms away. A second local maximum 15–150 ms away that reaches
 90% of the best peak is also ambiguous. This check helps distinguish nearby
@@ -712,7 +713,8 @@ usable recording.
    The spread at either endpoint and in total change must stay within
    10 ms. Use zero drift if every estimated total change is within 5 ms.
    Otherwise the sign must be stable. The fitted line must stay within
-   ±1.95 s of trigger time over the usable span.
+   ±2.45 s of trigger time over the usable span, leaving a 50 ms margin
+   inside the [correlation search](helper_functions/physiology_search_seconds.m).
 3. Require a pooled held-out 95th percentile absolute error of at most
    15 ms. Report unreliable comparisons. Fail if no pair passes, or if
    reliable fits disagree by more than 15 ms at either endpoint or
