@@ -35,3 +35,46 @@ b.pair(:) = "EOG_M2";
 b.delay_sec = b.delay_sec-.01;
 verifyEmpty(testCase,detect_drift_zones([w;b]))
 end
+
+function testUndecidedPolarityCannotProposeChanges(testCase)
+% A 41:13 split between opposite peaks can mimic two changes in delay.
+w = sample();
+w = w(1:54,:);
+w.segment(:) = 5;
+w.peak_r = -ones(height(w),1);
+w.peak_r(21:33) = 1;
+w.delay_sec(21:33) = w.delay_sec(21:33)-.033;
+[w,vote] = filter_ecg_polarity(w);
+verifyEqual(testCase,vote,0)
+verifyEqual(testCase,height(detect_drift_zones(removevars(w,'peak_r'))),2)
+verifyEmpty(testCase,detect_drift_zones(w))
+eye = w;
+eye.pair(:) = "EOG_M2";
+eye.peak_r(:) = 1;
+other = eye;
+other.segment(:) = 1;
+other.pair(:) = "ECG";
+other.peak_r(:) = -1;
+other.time_sec = other.time_sec-3600;
+pooled = [other;w;eye];
+c = detect_drift_zones(pooled,[-1;0;0;0;vote]);
+verifyEqual(testCase,c.segment,[1;1;5;5])
+verifyEqual(testCase,c.pair,["ECG";"ECG";"EOG_M2";"EOG_M2"])
+verifyEqual(testCase,detect_drift_zones(pooled),c)
+end
+
+function testDecisiveVoteSurvivesFiltering(testCase)
+% 16 of 20 is decisive even though fewer than 20 remain after filtering.
+w = sample();
+w = w(1:20,:);
+w.peak_r = ones(20,1);
+w.peak_r([1 2 19 20]) = -1;
+w.delay_sec(11:end) = w.delay_sec(11:end)+.03;
+[filtered,vote] = filter_ecg_polarity(w);
+verifyEqual(testCase,vote,1)
+c = detect_drift_zones(filtered,vote);
+verifyEqual(testCase,height(c),1)
+verifyEqual(testCase,detect_drift_zones(filtered),c)
+verifyEqual(testCase,detect_drift_zones(w,vote),c)
+verifyEmpty(testCase,detect_drift_zones(filtered,0))
+end

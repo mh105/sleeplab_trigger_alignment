@@ -683,6 +683,8 @@ The CSV retains the original delay and correlation for each excluded
 window with status `polarity mismatch`. The code never substitutes a
 secondary peak or recovers a previously rejected window. If the vote is
 inconclusive, the original measurements and polarity checks stay in force.
+An undecided ECG vote prevents that segment's ECG from proposing or
+confirming a local rate change. Both EOG comparisons remain eligible.
 The interruption scan, coverage checks and fits use the retained windows.
 The fit still needs at least 20 windows after filtering.
 

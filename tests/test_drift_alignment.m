@@ -32,7 +32,7 @@ for delta = [.010 -.048]
     w = measure_physiology_lags(segment,eeg,edf,header,meta,signals,{},[],interval);
     [w,sign_ecg] = filter_ecg_polarity(w);
     [pooled,clock] = recording_physiology_windows({w},segment,128,interval);
-    c = detect_drift_zones(pooled);
+    c = detect_drift_zones(pooled,sign_ecg);
     assertEqual(testCase,height(c),1)
     probe = refine_drift_zone(c,interval,sign_ecg,segment,eeg,edf,header,meta,signals,{});
     assertEqual(testCase,probe.status,"accepted",probe.reason)

@@ -1,8 +1,11 @@
-function candidates = detect_drift_zones(windows)
+function candidates = detect_drift_zones(windows,polarities)
 %DETECT_DRIFT_ZONES Locate persistent changes in the physiological delay.
 % Use only original, accepted measurements on the elapsed EDF clock. Never
 % contrast across a restart or between channels. The centers suggest where
 % to remeasure, not how to correct any sample.
+% POLARITIES contains the original ECG vote per segment. A zero vote
+% excludes ECG from this scan, just as it does from local refinement.
+if nargin < 2, polarities = []; end
 candidates = table('Size',[0 5],'VariableTypes',{'double','string','double','double','double'}, ...
     'VariableNames',{'segment','pair','center_sec','contrast_sec','lag_sec'});
 good = windows.status == "accepted" & isfinite(windows.delay_sec);
@@ -10,6 +13,19 @@ for s = unique(windows.segment(good))'
     part = windows(good & windows.segment==s,:);
     for pair = unique(part.pair)'
         w = sortrows(part(part.pair==pair,:),'time_sec');
+        if pair=="ECG" && ~isempty(polarities)
+            if polarities(s)==0, continue, end
+            if ismember('peak_r',w.Properties.VariableNames)
+                w = w(sign(w.peak_r)==polarities(s),:);
+            end
+        elseif pair=="ECG" && ismember('peak_r',w.Properties.VariableNames) && ...
+                ~any(windows.segment==s & windows.pair=="ECG" & windows.status=="polarity mismatch")
+            % Standalone replay without saved votes. A mismatch row
+            % already proves the vote was decisive before filtering.
+            [w,polarity] = filter_ecg_polarity(w);
+            if polarity==0, continue, end
+            w = w(w.status=="accepted",:);
+        end
         if height(w)<10, continue, end
         [center,change,lag] = scan(w.time_sec,w.delay_sec);
         for k = 1:numel(center)

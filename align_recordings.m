@@ -231,7 +231,7 @@ writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
 regions = table();
 failure = [];
-candidates = detect_drift_zones(pooled);
+candidates = detect_drift_zones(pooled,polarities);
 probes = {};
 while ~isempty(candidates)
     % Probe all modalities together for one signed change. Candidate times
