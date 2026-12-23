@@ -106,7 +106,7 @@ fails early for most violations:
 - The HD-EEG `.set` file has a sampling rate of exactly 500 Hz.
 - The clinical EDF contains a channel labeled exactly `C3`, sampled at exactly
   256 Hz.
-- The optional `trig_channel` argument defaults to `TcPPG`. Explicit channel
+- The optional `trig_channel` argument defaults to `'auto'`. Explicit channel
   names require a 128 Hz signal on the usual trigger scale. `'auto'` supports
   native trigger rates of at least 64 Hz that divide the 256 Hz scalp rate
   exactly (64, 128, or 256 Hz for one-second records).
@@ -178,13 +178,14 @@ The date check compares the raw headers and cannot identify a stale `.set`.
    [`align_recordings.m`](align_recordings.m) match your checkout.
 2. Confirm that the paired files follow the subject layout above.
 3. In MATLAB, change into the repository root and pass the subject code as a
-   row character vector. Use a row character vector for an explicit trigger
-   label, or pass `'auto'` to search the EDF. Mode names are case-insensitive.
+   row character vector. Omit the trigger argument or pass `'auto'` to search
+   the EDF. Use a row character vector to select a specific trigger channel.
+   Mode names are case-insensitive.
 
 ```matlab
 cd('/path/to/sleeplab_trigger_alignment')
-align_recordings('sas_001')                  % TcPPG, auto range, apply physiology
-align_recordings('sas_058', 'auto')          % find the channel and scale its trace
+align_recordings('sas_058')                  % auto trigger, auto range, apply physiology
+align_recordings('sas_001', 'TcPPG')         % explicitly select the trigger channel
 
 % Or keep the figures open for interactive review:
 figure_cleanup = align_recordings('sas_001', 'TcPPG');
@@ -255,17 +256,17 @@ cleared.
 
 ### 1. Load the EDF trigger channel
 
-By default the pipeline loads only the named channel. Use `'auto'` when the
-trigger box may have been connected to a different DC input. Auto loads the
-complete EDF once, logs the selected label, rate, and physical limits, and
-reuses the original recording at step 3.
+By default the pipeline searches the EDF for the trigger channel. It loads
+the complete EDF once, logs the selected label, rate, and physical limits,
+and reuses the original recording at step 3. If you specify a channel name,
+step 1 loads only that channel.
 
 <details>
 <summary><strong>Technical details</strong></summary>
 
-`SleepEEG_loadedf(fn_edf, {trig_channel})` returns the EDF header, the selected
-signal header, and its samples. The trigger sampling rate is derived from EDF
-metadata rather than hard-coded:
+For an explicit label, `SleepEEG_loadedf(fn_edf, {trig_channel})` returns the
+EDF header, the selected signal header, and its samples. The pipeline derives
+the trigger sampling rate from EDF metadata.
 
 ```matlab
 trigger_Fs = signalHeader.samples_in_record ./ header.data_record_duration;

@@ -1,6 +1,7 @@
 function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, channel_overrides, usable_range)
 %% Sleep and EEG Recording Alignment with Stochastic (all night) Triggers
-% Use align_recordings('sas_058', 'auto') to find and scale the EDF trigger.
+% By default, align_recordings('sas_058') finds and scales the EDF trigger.
+% Pass a channel name as the second argument to select it explicitly.
 % Optional channel overrides: align_recordings('sas_046', 'TcPPG', {'C3', 'LL5'})
 % Fourth argument: 'auto' (default), 'full', or [start end] seconds per
 % matched segment. Only persistent terminal HD failure shortens auto checks.
@@ -12,7 +13,7 @@ function [ figure_cleanup ] = align_recordings(subject_code, trig_channel, chann
 % continuous segment. Exclude any unvalidated tail from analysis.
 
 if nargin < 2 || isempty(trig_channel)
-    trig_channel = 'TcPPG';
+    trig_channel = 'auto';
 end
 if nargin < 3
     channel_overrides = {};
