@@ -718,6 +718,13 @@ usable recording.
    reliable fits disagree by more than 15 ms at either endpoint or
    10 ms in total change. Prefer E1 − M2, then ECG, then bipolar EOG.
    Only one reference determines the correction.
+4. A neighboring heartbeat can give a strong ECG correlation peak. If the
+   absolute fitted ECG delay exceeds **1,000 ms** at either end of the usable
+   interval, require an agreeing E1 − M2 or E1 − E2 fit that passed the
+   checks above. Individual EOG windows alone are insufficient. Without
+   corroboration, Step 4 records `fit_physiology_alignment:ECGOnlyReviewRequired`,
+   saves the diagnostic evidence and stops before export for human review.
+   Exactly ±1,000 ms is allowed with ECG alone.
 
 #### Look for contradictory local evidence
 

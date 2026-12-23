@@ -117,6 +117,49 @@ fit = fit_physiology_alignment([eye(1:6,:);ecg],6000,2);
 verifyEqual(testCase,fit.reference,"ECG")
 end
 
+function testECGOnlyLimitAtEitherUsableEndpoint(testCase)
+for direction = [-1 1]
+    w = observations("ECG",direction,0);
+    fit = fit_physiology_alignment(w,6000,[]);
+    verifyEqual(testCase,fit.offset_sec,direction)
+    for ecg = {observations("ECG",direction*1.001,0), ...
+            observations("ECG",direction*1.02,-direction*0.04), ...
+            observations("ECG",direction*0.98,direction*0.04)}
+        verifyError(testCase,@()fit_physiology_alignment(ecg{1},6000,[]), ...
+            'fit_physiology_alignment:ECGOnlyReviewRequired')
+    end
+end
+end
+
+function testECGOnlyLimitIgnoresExtrapolationOutsideUsableRange(testCase)
+ecg = observations("ECG",0.98,0.018);
+ecg.time_sec = ecg.time_sec+6000;
+fit = fit_physiology_alignment(ecg,18000,[],[6000 12000]);
+verifyGreaterThan(testCase,fit.offset_sec+fit.drift_sec_per_sec*18000,1)
+ecg.delay_sec = flipud(ecg.delay_sec);
+fit = fit_physiology_alignment(ecg,18000,[],[6000 12000]);
+verifyGreaterThan(testCase,fit.offset_sec,1)
+end
+
+function testLargeECGShiftRequiresEligibleEOG(testCase)
+ecg = observations("ECG",1.74,0.02);
+eye = observations("EOG_M2",1.738,0.02);
+% A few matching observations and a rejected full-length fit do not qualify.
+other = observations("EOG_bipolar",1.738,0.02);
+other.peak_r(1:50) = -other.peak_r(1:50);
+verifyError(testCase,@()fit_physiology_alignment([ecg;eye(1:10,:);other],6000,[]), ...
+    'fit_physiology_alignment:ECGOnlyReviewRequired')
+fit = fit_physiology_alignment([ecg;eye],6000,[]);
+verifyEqual(testCase,fit.reference,"EOG_M2")
+eye.pair(:) = "EOG_bipolar";
+fit = fit_physiology_alignment([ecg;eye],6000,[]);
+verifyEqual(testCase,fit.reference,"ECG")
+verifyEqual(testCase,fit.support,["EOG_bipolar","ECG"])
+eye.delay_sec = eye.delay_sec-0.03;
+verifyError(testCase,@()fit_physiology_alignment([ecg;eye],6000,[]), ...
+    'fit_physiology_alignment:ConflictingEstimates')
+end
+
 function testNearSearchLimit(testCase)
 eye = observations("EOG_M2",-1.94,-0.03);
 verifyError(testCase,@()fit_physiology_alignment(eye,6000,1), ...

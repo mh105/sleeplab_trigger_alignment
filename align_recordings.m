@@ -277,6 +277,7 @@ for s = 1:n_segments
 end
 figure_cleanup = [figure_cleanup timing_figures];
 if ~isempty(failure)
+    fprintf('Physiological timing rejected (%s). %s\n',failure.identifier,failure.message)
     range_report.recording_timing(:) = "rejected";
     range_report.timing_error(:) = string(failure.identifier);
 end
