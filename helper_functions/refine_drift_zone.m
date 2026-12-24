@@ -26,7 +26,8 @@ lag = candidate.lag_sec;
 if nnz(ecg)>=4
     lag = median(w.delay_sec(ecg));
 end
-probe.beats = measure_qrs_delays(segment,eeg,edf,header,signal_headers, ...
+[probe.beats,shapes] = measure_qrs_delays(segment,eeg,edf,header,signal_headers, ...
     signals,overrides,[],limits,lag,polarity);
 probe = select_drift_evidence(probe);
+probe.context = drift_position_context(probe,segment,edf,header,signal_headers,signals,shapes);
 end

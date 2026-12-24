@@ -765,6 +765,26 @@ never split a recording or cause padding.
    ordinary intervals for residual trends above 15 ms where supported.
    Local observations never add votes to the recording-wide bins.
 
+#### Position and movement during a possible rate change
+
+The [position diagnostic](helper_functions/drift_position_context.m) adds
+available EDF `Pos.` and `Mvmt` traces to the local figures. It uses each
+channel's own sampling rate and the segment's first paired EDF trigger as
+time zero. Position values are native codes. Dashed lines mark transitions
+between different codes sustained for at least 30 s each. Up to 30 s of
+intervening transient codes are allowed. Missing samples break continuity.
+
+Within three minutes of the proposed change, compare normalized median QRS
+templates separately within EDF ECG II and HD Lm − Rm before and after
+each sustained turn. Each side needs at least ten accepted beats in that
+stable state within three minutes of the turn, excluding 15 s next to the
+turn. A template correlation below 0.95 in either signal produces an
+advisory in the log and figure. This provisional threshold flags possible
+waveform changes that can affect cross-correlation timing. It does not
+establish the cause of a timing change. Position, movement and template
+scores never change the selected correction, exclude observations or
+waive a timing check. Missing channels simply omit the corresponding traces.
+
 #### Small changes without a supported local slope
 
 With continuous triggers, an unresolved proposal can retain the common
@@ -892,6 +912,8 @@ recording-wide results.
 
 The recording MAT file includes `probes` with segment-local observations,
 rejected measurements, comparison models and boundary sensitivity ranges.
+`context` stores position and movement traces, sustained transitions, beat
+counts and template correlations. Unavailable correlations are `NaN`.
 `fit.rates` records the five slopes in ppm and their consistency check.
 `corroborating_pairs` lists supporting comparisons. For proposals retained
 without a correction, `retention` and `retention_delivery` record the
@@ -899,6 +921,9 @@ original and matched coverage, residuals and flank differences. When short
 windows supply coverage, `gap` includes the regular endpoints, eligible
 observations, selected centers and maximum spacing in seconds.
 `step4_6_drift_zoneNN.png` shows each candidate, including rejected ones.
+Green circles on the coverage panel identify the displayed pair's short
+windows selected for the initial gap check. Delivery can select a different
+triple from the same eligible measurements if a window fails confirmation.
 `step6_drift_zoneNN_delivery.png` compares an applied correction with the
 remeasured signal. The diagnostic time axis starts at the segment's first
 matched pulse. `recording_fit.zones` uses recording-wide EDF time.

@@ -9,17 +9,24 @@ end
 function testSignedDriftAndPolarityOnNativeClocks(testCase)
 for direction = [1 -1]
     args = fixture(direction);
-    beats = measure_qrs_delays(args{:});
+    [beats,shapes] = measure_qrs_delays(args{:});
     good = beats(beats.status=="accepted",:);
     verifyGreaterThan(testCase,height(good),170)
+    verifyEqual(testCase,shapes.time_sec,good.time_sec)
+    verifySize(testCase,shapes.edf,[height(good) 131])
+    verifySize(testCase,shapes.hd,[height(good) 131])
+    verifyEqual(testCase,beats,measure_qrs_delays(args{:}))
     verifyEqual(testCase,sign(good.peak_r),repmat(direction,height(good),1))
     verifyEqual(testCase,good.delay_sec,lag_at(good.time_sec,direction),'AbsTol',0.0006)
     verifyTrue(testCase,all(good.time_sec>=23 & good.time_sec<=217))
     args{11} = -direction;
-    wrong = measure_qrs_delays(args{:});
+    [wrong,shapes] = measure_qrs_delays(args{:});
     verifyFalse(testCase,any(wrong.status=="accepted"))
+    verifyEmpty(testCase,shapes.time_sec)
     args{11} = 0;
-    verifyEmpty(testCase,measure_qrs_delays(args{:}))
+    [wrong,shapes] = measure_qrs_delays(args{:});
+    verifyEmpty(testCase,wrong)
+    verifyEmpty(testCase,shapes.time_sec)
 end
 end
 

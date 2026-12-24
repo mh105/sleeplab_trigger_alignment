@@ -2,7 +2,10 @@ function h = plot_drift_zone(probe,timing,issue)
 %PLOT_DRIFT_ZONE Inspect local alternatives and the actual delivered delays.
 h = figure('Color','w');
 delivered = isfield(probe,'delivered');
-layout = tiledlayout(h,4+2*delivered,1,'TileSpacing','compact','Padding','compact');
+position = isfield(probe,'context') && ~isempty(probe.context.position);
+movement = isfield(probe,'context') && ~isempty(probe.context.movement);
+rows = 4+2*delivered+position+movement;
+layout = tiledlayout(h,rows,1,'TileSpacing','compact','Padding','compact');
 fit = probe.fit;
 z = fit.zone;
 limits = probe.interval_sec;
@@ -37,8 +40,8 @@ if probe.status=="accepted"
     for edge = 1:2
         upward = edge==2;
         marker = 'v^';
-        rows = out & ((w.delay_sec*1000>bounds(2))==upward);
-        plot(ax,w.time_sec(rows)/60,repmat(bounds(edge),nnz(rows),1),marker(edge), ...
+        outside = out & ((w.delay_sec*1000>bounds(2))==upward);
+        plot(ax,w.time_sec(outside)/60,repmat(bounds(edge),nnz(outside),1),marker(edge), ...
             'Color',[.45 .45 .45],'HandleVisibility','off')
     end
     good = good & ~out;
@@ -79,8 +82,38 @@ end
 yticks(ax,1:3)
 yticklabels(ax,{'20 s','10 s','ECG beats'})
 ylim(ax,[.5 3.5])
-title(ax,'Gray crosses show excluded estimates   |   Triangles mark off-scale delays')
+note = 'Gray crosses show excluded estimates   |   Triangles mark off-scale delays';
+if isfield(probe,'retention') && isfield(probe.retention,'gap')
+    for q = probe.retention
+        if q.pair~=probe.pair || isempty(q.gap) || q.status~="within tolerance", continue, end
+        w = q.gap.windows(q.gap.windows.selected,:);
+        plot(ax,w.time_sec/60,3-w.width_sec/10,'o','Color',[.02 .53 .38],'LineWidth',1.5)
+        note = 'Gray crosses show excluded estimates   |   Green circles mark short windows used for the initial gap check';
+    end
+end
+title(ax,note)
 axes_list(end+1) = ax;
+if position
+    ax = nexttile(layout);
+    ctx = probe.context;
+    stairs(ax,ctx.position_sec/60,ctx.position,'Color',[.34 .22 .63],'LineWidth',1.2)
+    ylabel(ax,'Pos. code')
+    turns = ctx.transitions;
+    note = 'Dashed purple lines mark sustained position changes';
+    if isempty(turns)
+        note = 'No sustained position changes in the probe interval';
+    elseif any(turns.advisory)
+        note = 'QRS shape changed near a position change (advisory)   |   Purple lines mark sustained position changes';
+    end
+    title(ax,note)
+    axes_list(end+1) = ax;
+end
+if movement
+    ax = nexttile(layout);
+    plot(ax,probe.context.movement_sec/60,probe.context.movement,'Color',[.29 .36 .44])
+    ylabel(ax,'Mvmt')
+    axes_list(end+1) = ax;
+end
 if delivered
     ax = nexttile(layout,[2 1]);
     w = probe.confirmed;
@@ -93,6 +126,9 @@ if delivered
 end
 for ax = axes_list
     if all(isfinite(z)), xline(ax,z(1:2)/60,':','HandleVisibility','off'); end
+    if position && ~isempty(turns)
+        xline(ax,turns.time_sec/60,'--','Color',[.48 .33 .71],'HandleVisibility','off')
+    end
     grid(ax,'on')
     xlim(ax,limits/60)
 end

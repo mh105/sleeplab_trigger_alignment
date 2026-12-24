@@ -256,6 +256,23 @@ while ~isempty(candidates)
     probes{end+1} = probe; %#ok<AGROW>
     fprintf('  %s (%s), %.2f s observations. %s\n',probe.pair,probe.status, ...
         probe.width_sec,probe.reason)
+    turns = probe.context.transitions;
+    for j = 1:height(turns)
+        fprintf('  Position %g to %g at segment %.2f min.', ...
+            turns.from_code(j),turns.to_code(j),turns.time_sec(j)/60)
+        if abs(turns.time_sec(j)-candidate.center_sec)<=180
+            fprintf(' QRS templates (%d/%d beats)',turns.n_before(j),turns.n_after(j))
+            if isfinite(turns.edf_r(j)) && isfinite(turns.hd_r(j))
+                fprintf(' EDF r=%.3f, HD r=%.3f.',turns.edf_r(j),turns.hd_r(j))
+            else
+                fprintf(' unavailable.')
+            end
+            if turns.advisory(j)
+                fprintf(' WARNING: QRS shape changed near a position change. Advisory only.')
+            end
+        end
+        fprintf('\n')
+    end
     rates = probe.fit.rates;
     if ~isempty(rates)
         fprintf('  Extra rates (ppm) [%+.1f %+.1f %+.1f %+.1f %+.1f], %s.\n', ...

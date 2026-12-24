@@ -1,4 +1,4 @@
-function beats = measure_qrs_delays(segment,eeg_input,edf_input,header,signal_headers, ...
+function [beats,shapes] = measure_qrs_delays(segment,eeg_input,edf_input,header,signal_headers, ...
     signals,~,delivered,interval_sec,lag_sec,polarity)
 %MEASURE_QRS_DELAYS Refine a timing change with individual ECG complexes.
 % Times and bounds are seconds from this segment's first EDF trigger.
@@ -6,8 +6,11 @@ function beats = measure_qrs_delays(segment,eeg_input,edf_input,header,signal_he
 % the flanks (zero on delivered samples). Never move the search to follow
 % the fitted transition or the previous beat. As in measure_physiology_lags,
 % native Lm and Rm are independent of scalp channel overrides.
+% Optional SHAPES holds only accepted, polarity-consistent QRS complexes
+% for transient use in the position diagnostic. Never save these on probes.
 beats = table(zeros(0,1),zeros(0,1),zeros(0,1),strings(0,1), ...
     'VariableNames',{'time_sec','delay_sec','peak_r','status'});
+shapes = struct('time_sec',zeros(0,1),'edf',[],'hd',[]);
 e = find(strcmp({signal_headers.signal_labels},'ECG II'));
 if ~isscalar(e) || ~ismember(polarity,[-1 1]) || ~isfinite(lag_sec)
     return
@@ -149,6 +152,12 @@ h_score = h_shape*unit_rows(median(h_shape,1))';
 beats.status(rows) = "atypical QRS";
 beats.status(rows(e_score>=0.90 & h_score>=0.80)) = "accepted";
 beats.status(rows(~isfinite(delay) | abs(delay)>=physiology_search_seconds())) = "search limit";
+if nargout>1
+    use = beats.status(rows)=="accepted";
+    shapes.time_sec = t(rows(use));
+    shapes.edf = e_shape(use,:);
+    shapes.hd = h_shape(use,:);
+end
 end
 
 function [y,bad] = bandpass_qrs(x,rate,bad,guard)

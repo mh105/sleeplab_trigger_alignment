@@ -1,0 +1,65 @@
+function tests = test_plot_drift_zone
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(testCase)
+addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
+testCase.addTeardown(@set,groot,'defaultFigureVisible',get(groot,'defaultFigureVisible'))
+set(groot,'defaultFigureVisible','off')
+end
+
+function testGapAndPositionAdvisory(testCase)
+p = fixture();
+p.context.position_sec = [0;180;360];
+p.context.position = [1;2;2];
+p.context.transitions = table(180,true,'VariableNames',{'time_sec','advisory'});
+p.status = "retained";
+gap.windows = table([50;80;140;190],[10;10;10;20],logical([1;1;0;1]), ...
+    'VariableNames',{'time_sec','width_sec','selected'});
+p.retention = struct('pair',"ECG",'gap',gap,'status',"within tolerance");
+h = plot_drift_zone(p,[],[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Type','axes');
+verifyNumElements(testCase,ax,4)
+for a = ax'
+    mark = findall(a,'Type','constantline');
+    verifyEqual(testCase,mark.Value,3)
+end
+pos = ax(arrayfun(@(a)strcmp(a.YLabel.String,'Pos. code'),ax));
+verifySubstring(testCase,pos.Title.String,'advisory')
+short = findall(h,'Type','line','Marker','o');
+verifyEqual(testCase,short.XData,[50 80 190]/60)
+verifyEqual(testCase,short.YData,[2 2 1])
+end
+
+function testMovementOnlyAndLegacyProbe(testCase)
+p = fixture();
+p.delivered = p.before;
+p.confirmed = p.before;
+h = plot_drift_zone(p,[],[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Type','axes');
+verifyNumElements(testCase,ax,4)
+move = ax(arrayfun(@(a)strcmp(a.YLabel.String,'Mvmt'),ax));
+verifyEqual(testCase,move.Children.XData,[0 1.5 6])
+verifyEqual(testCase,move.Children.YData,[0 55 0])
+h = plot_drift_zone(rmfield(p,'context'),[],[]);
+testCase.addTeardown(@delete,h)
+verifyNumElements(testCase,findall(h,'Type','axes'),3)
+end
+
+function p = fixture()
+p.candidate.segment = 1;
+p.status = "review";
+p.reason = "Insufficient local data";
+p.interval_sec = [0 360];
+p.fit.zone = nan(1,3);
+p.width_sec = 10;
+p.pair = "ECG";
+p.before = table([10;30],[.3;.31],["ECG";"ECG"],["accepted";"weak"], ...
+    'VariableNames',{'time_sec','delay_sec','pair','status'});
+p.beats = p.before([],:);
+p.windows20 = p.before;
+p.windows10 = p.before;
+p.context = struct('position',[],'movement_sec',[0;90;360],'movement',[0;55;0]);
+end
