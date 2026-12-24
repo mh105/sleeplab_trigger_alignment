@@ -92,6 +92,90 @@ e.event_table.latency = 1+e.trigger_Fs*(100+(h.event_table.latency(1:28)-1)/h.Fs
 verifyError(testCase,@() align_trigger_clocks(h,e),'extract_segments:NonlinearClockDrift')
 end
 
+function testAuxiliaryCorrectionPreservesSupport(testCase)
+[raw,pulses,h,e,gaps] = interrupted_dc(128,-0.25);
+assertEqual(testCase,height(raw),2)
+[s,r,g] = correct_auxiliary_clock(raw,pulses,h,e,gaps);
+verifyEqual(testCase,height(s),1)
+verifyEqual(testCase,s.trigger_count,227)
+verifyEqual(testCase,g.missing_pulses,1)
+% The synthetic EDF trigger times were rounded to the 128 Hz grid.
+verifyEqual(testCase,g.shift_sec,-0.25,'AbsTol',0.5/e.trigger_Fs)
+verifyEqual(testCase,s.trigger_drift_sec_per_sec,10e-6,'AbsTol',0.2e-6)
+verifyEqual(testCase,s.eeg_end_sample,h.event_table.latency(end))
+verifyEqual(testCase,s.edf_end_sample,e.event_table.latency(end))
+verifyEqual(testCase,r{1}.time_sec,(e.event_table.latency-e.event_table.latency(1))/e.trigger_Fs)
+verifyEqual(testCase,s.last_pair_sec,r{1}.time_sec(end))
+verifyLessThan(testCase,max(abs(r{1}.residual_sec)),1/e.trigger_Fs)
+verifyEqual(testCase,r{1}.auxiliary_shift_sec(end),g.shift_sec)
+% The source position of the missing pulse follows the intact clock.
+[offset,rate,~,dropped] = hd_sample_map(s,s.edf_duration_sec);
+expected = h.event_table.latency(128)-s.eeg_start_sample;
+verifyEqual(testCase,offset+rate*(1.000010*expected/h.Fs),expected,'AbsTol',1)
+verifyEmpty(testCase,dropped)
+end
+
+function testAuxiliaryCumulativeStepsAndIndependentRuns(testCase)
+[raw,pulses,h,e,gaps] = interrupted_dc([77;172],[0.25;-0.125]);
+assertEqual(testCase,height(raw),3)
+[s,r,g] = correct_auxiliary_clock(raw,pulses,h,e,gaps);
+verifyEqual(testCase,s.trigger_count,226)
+verifyEqual(testCase,g.cumulative_shift_sec,[0.25;0.125],'AbsTol',0.5/e.trigger_Fs)
+verifyLessThan(testCase,max(abs(r{1}.residual_sec)),1/e.trigger_Fs)
+% With no hardware evidence at gap 2, retain that gap and its bounds.
+[s,r,g] = correct_auxiliary_clock(raw,pulses,h,e,gaps(1,:));
+verifyEqual(testCase,s.segment_index,[1;2])
+verifyEqual(testCase,s.edf_end_sample,raw.edf_end_sample([2;3]))
+verifyEqual(testCase,s.eeg_start_sample,raw.eeg_start_sample([1;3]))
+verifyEqual(testCase,s.trigger_intercept_sec(2),raw.trigger_intercept_sec(3)-g.shift_sec)
+verifyEqual(testCase,r{2}.auxiliary_shift_sec,repmat(g.shift_sec,raw.trigger_count(3),1))
+[s,r] = correct_auxiliary_clock(raw,pulses,h,e,gaps([],:));
+verifyEqual(testCase,s,raw)
+verifyEqual(testCase,r,pulses)
+end
+
+function testUnexplainedDCGapStops(testCase)
+[a,p,h,e,g] = interrupted_dc(128,-0.25);
+bad = h;
+bad.amplifier_interruptions = table(a.eeg_end_sample(1)+1,NaN, ...
+    'VariableNames',{'disconnect_latency','reconnect_latency'});
+verifyError(testCase,@() correct_auxiliary_clock(a,p,bad,e,g),'correct_auxiliary_clock:AmplifierInterruption')
+id = 'correct_auxiliary_clock:UncertainGap';
+bad = h;
+bad.event_table.latency(128) = bad.event_table.latency(128)+h.Fs;
+verifyError(testCase,@() correct_auxiliary_clock(a,p,bad,e,g),id)
+bad = h;
+bad.event_table.type(128) = "64";
+verifyError(testCase,@() correct_auxiliary_clock(a,p,bad,e,g),id)
+bad = e;
+bad.event_table.latency(128) = a.edf_start_sample(2)-1;
+verifyError(testCase,@() correct_auxiliary_clock(a,p,h,bad,g),id)
+g.flat_start_sec = g.flat_start_sec+15;
+verifyError(testCase,@() correct_auxiliary_clock(a,p,h,e,g),id)
+end
+
+function testAuxiliaryIncompatibleRatesStop(testCase)
+[a,p,h,e,g] = interrupted_dc(128,-0.25);
+% Both runs are internally linear but their rates cannot be combined.
+p{2}.time_sec = p{2}.time_sec+40e-6*p{2}.eeg_elapsed_sec;
+verifyError(testCase,@() correct_auxiliary_clock(a,p,h,e,g),'extract_segments:NonlinearClockDrift')
+end
+
+function [raw,pulses,h,e,gaps] = interrupted_dc(missing,steps)
+[h,e] = inputs(228,228);
+flat = (e.event_table.latency(missing)-e.event_table.latency(1))/e.trigger_Fs;
+for k=1:numel(missing)
+    rows = missing(k)+1:height(e.event_table);
+    e.event_table.latency(rows) = e.event_table.latency(rows)+steps(k)*e.trigger_Fs;
+end
+e.event_table(missing,:) = [];
+[raw,pulses,~,h,e] = align_trigger_clocks(h,e);
+h.amplifier_interruptions = table();
+s = (1:numel(missing))';
+gaps = table(s,s+1,flat-10,flat+10,8*ones(size(s)), ...
+    'VariableNames',{'before_segment','after_segment','flat_start_sec','flat_end_sec','auxiliary_count'});
+end
+
 function [h,e] = inputs(nh,ne)
 % An entire task cycle, including its final interval, repeats every 50 events.
 dt = [1;1;1;(37:82)';1];
