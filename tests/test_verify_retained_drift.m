@@ -96,6 +96,136 @@ w.delay_sec(idx) = w.delay_sec(idx)-.03;
 verifyNotEmpty(testCase,issue)
 end
 
+function testShortCoverageKeepsOrdinaryFitAndRechecksAfterDelivery(testCase)
+[p,w,clock,fit,a] = gap_fixture();
+[ordinary,~,failure] = fit_recording_drift(w,clock,{},"continuous");
+verifyEmpty(testCase,failure)
+[actual,~,failure] = fit_recording_drift(w,clock,p,"continuous");
+verifyEmpty(testCase,failure)
+verifyEqual(testCase,actual,ordinary)
+verifyError(testCase,@()fit_recording_drift(w,clock,p,"leading"), ...
+    'fit_physiology_alignment:UnresolvedChange')
+[p,issue] = verify_retained_drift(p,w,fit);
+verifyEmpty(testCase,issue)
+q = p{1}.retention;
+verifyEqual(testCase,q.count,[5 3 5])
+verifyEqual(testCase,q.max_gap_sec,240)
+verifyEqual(testCase,q.gap.anchors_sec,[2790 3030])
+verifyEqual(testCase,q.gap.windows.before_sec,.003*ones(4,1),'AbsTol',1e-10)
+[out,issue] = verify_retained_drift(p,w,fit,a);
+verifyEmpty(testCase,issue)
+g = out{1}.retention_delivery.gap;
+verifyEqual(testCase,g.max_spacing_sec,105)
+verifyEqual(testCase,g.windows.time_sec(g.windows.selected),2790+[55;85;190])
+verifyEqual(testCase,g.windows.width_sec(g.windows.selected),[10;10;20])
+end
+
+function testPaddingAndSpacing(testCase)
+[p,w,~,fit] = gap_fixture();
+% Discard a fourth window, then vary the remaining centers.
+p{1}.windows10.status(3) = "weak";
+for dt = [40 85 190;55 70 190;55 85 195;55 85 115;125 145 190;45 65 190]'
+    p{1}.windows10.time_sec(1:2) = 2790+dt(1:2);
+    p{1}.windows20.time_sec = 2790+dt(3);
+    [~,issue] = verify_retained_drift(p,w,fit);
+    verifyNotEmpty(testCase,issue)
+end
+% The nearest-to-left triple need not be the best one. Include a window
+% overlapping the second one and require exactly 120 s on the best path.
+p{1}.windows10.status(3) = "accepted";
+p{1}.windows10.time_sec = 2790+[45;65;74];
+p{1}.windows20.time_sec = 2790+194;
+[o,issue] = verify_retained_drift(p,w,fit);
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,o{1}.retention.gap.max_spacing_sec,120)
+end
+
+function testShortVetoAndConfirmation(testCase)
+[p,w,~,fit,a] = gap_fixture();
+% Even an unselected reliable measurement can veto the fallback.
+bad = p;
+bad{1}.windows10.delay_sec(3) = bad{1}.windows10.delay_sec(3)+.02;
+[~,issue] = verify_retained_drift(bad,w,fit);
+verifyNotEmpty(testCase,issue)
+[p,~] = verify_retained_drift(p,w,fit);
+for k = 1:5
+    bad = p;
+    switch k
+        case 1
+            bad{1}.after10.status(3) = "accepted";
+            bad{1}.after10.delay_sec(3) = -.016;
+        case 2
+            bad{1}.after20.peak_r = -1;
+        case 3
+            bad{1}.after10.status(2) = "weak";
+        case 4
+            bad{1} = rmfield(bad{1},'after10');
+        case 5
+            bad{1}.after10.delay_sec(2) = NaN;
+    end
+    [~,issue] = verify_retained_drift(bad,w,fit,a);
+    verifyNotEmpty(testCase,issue)
+end
+bad = p;
+bad{1}.after20.time_sec = bad{1}.after20.time_sec+1;
+verifyError(testCase,@()verify_retained_drift(bad,w,fit,a), ...
+    'verify_retained_drift:WindowMismatch')
+end
+
+function testNoNewGapOrWrongPairOrRegularCountWaiver(testCase)
+[p,w,~,fit,a] = gap_fixture();
+all_good = w;
+all_good.status(:) = "accepted";
+[out,~] = verify_retained_drift(p,all_good,fit);
+a.status = w.status;
+[~,issue] = verify_retained_drift(out,all_good,fit,a);
+verifyNotEmpty(testCase,issue)
+bad = p;
+bad{1}.windows10.status(3) = "weak";
+bad{1}.windows20.pair = "EOG_bipolar";
+[~,issue] = verify_retained_drift(bad,w,fit);
+verifyNotEmpty(testCase,issue)
+w.status(w.time_sec==9150) = "weak"; % only two central windows left
+[~,issue] = verify_retained_drift(p,w,fit);
+verifySubstring(testCase,issue.message,'Insufficient')
+end
+
+function testMultipleOrExcessiveGaps(testCase)
+[p,w,~,fit] = gap_fixture();
+w.status(w.time_sec==8790) = "weak";
+[~,issue] = verify_retained_drift(p,w,fit);
+verifySubstring(testCase,issue.message,'300')
+t = (2535:30:3465)';
+w = w(1:numel(t),:);
+w.local_sec = t;
+w.segment(:) = 2;
+w.time_sec = 6000+t;
+w.delay_sec = physiology_delay(fit,w.time_sec);
+w.status((t>2595 & t<2805) | (t>3195 & t<3405)) = "weak";
+p{1}.regular_width_sec = 30;
+[~,issue] = verify_retained_drift(p,w,fit);
+verifySubstring(testCase,issue.message,'Multiple')
+end
+
+function [p,w,clock,fit,a] = gap_fixture()
+[p,w,clock,fit,a] = fixture();
+w.status(ismember(w.time_sec,[8850 8910 8970])) = "weak";
+p{1}.regular_width_sec = 60;
+for width = [10 20]
+    time_sec = 2790+[55;85;145];
+    if width==20, time_sec = 2790+190; end
+    delay_sec = physiology_delay(fit,6000+time_sec)+.003;
+    peak_r = ones(size(time_sec));
+    pair = repmat("EOG_M2",size(time_sec));
+    status = repmat("accepted",size(time_sec));
+    b = table(time_sec,delay_sec,peak_r,pair,status);
+    p{1}.("windows"+width) = b;
+    b.delay_sec(:) = .004;
+    if width==10, b.status(3) = "ambiguous"; end
+    p{1}.("after"+width) = b;
+end
+end
+
 function [probes,w,clock,fit,a] = fixture()
 c = table(2,"EOG_M2",3000,.012,'VariableNames', ...
     {'segment','pair','center_sec','contrast_sec'});

@@ -374,6 +374,20 @@ for s = 1:n_segments
     delivered.valid_range = valid_range;
     after = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
         signalHeader_all,signalCell_all,{},delivered,usable_intervals(s,:));
+    % Retained proposals have no applied zone. Recheck coverage on the
+    % delivered channels before discarding the native cardiac comparison.
+    for k = 1:numel(probes)
+        probe = probes{k};
+        if probe.candidate.segment~=s || probe.status~="retained" || ...
+                all(arrayfun(@(q) isempty(q.gap),probe.retention))
+            continue
+        end
+        for width = [10 20]
+            fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
+                signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,width);
+            probes{k}.("after"+width) = filter_ecg_polarity(fine,polarities(s));
+        end
+    end
     for j = 1:size(recording_fit.zones,1)
         k = recording_fit.zone_probes(j);
         probe = probes{k};

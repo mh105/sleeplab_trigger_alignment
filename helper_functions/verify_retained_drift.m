@@ -32,13 +32,29 @@ for k = 1:numel(probes)
         else
             matched = true(height(w),1);
         end
-        checks{j} = check_contrast(c,relative(use),r,matched);
-        q = checks{j};
+        q = check_contrast(c,w,relative(use),r,matched);
+        q.gap = [];
+        previous = [];
+        if delivery, previous = p.retention(j).gap; end
+        if q.status=="check gap"
+            [q.gap,q.status] = check_drift_gap(p,w(matched,:),fit,delivery,previous);
+        elseif ~isempty(previous) && q.status=="within tolerance"
+            % Losing an endpoint can hide a previous gap at the edge.
+            q.status = "Original gap endpoints no longer confirmed";
+        end
+        checks{j} = q;
         fprintf(['  %s, segment %d at %.2f min, no extra slope. Matched %d/%d ' ...
             '(%d/%d/%d), max gap %.1f s, peak residual %.2f ms, ' ...
             'max flank difference %.2f ms. %s\n'],c.pair,c.segment,c.center_sec/60, ...
             sum(q.count),q.tested,q.count,q.max_gap_sec,1000*max(q.max_abs_sec), ...
             1000*max(abs(q.flank_sec)),q.status)
+        if ~isempty(q.gap)
+            g = q.gap;
+            fprintf(['    WARNING: Short windows for coverage only, %.1f to %.1f s. ' ...
+                '%d/%d usable, %d independent centers selected, max spacing %.1f s.\n'], ...
+                g.anchors_sec,nnz(g.windows.usable),height(g.windows), ...
+                nnz(g.windows.selected),g.max_spacing_sec)
+        end
         if q.status~="within tolerance" && isempty(issue)
             issue = MException('fit_physiology_alignment:UnresolvedChange', ...
                 'Segment %d, %s near %.1f s requires review. %s.', ...
@@ -63,7 +79,7 @@ for k = 1:numel(probes)
 end
 end
 
-function q = check_contrast(c,t,r,matched)
+function q = check_contrast(c,w,t,r,matched)
 q.tested = numel(t);
 q.pair = c.pair;
 q.center_sec = c.center_sec;
@@ -73,7 +89,8 @@ r = r(matched,:);
 left = t< -180;
 right = t>=180;
 q.count = [nnz(left) nnz(~left & ~right) nnz(right)];
-q.max_gap_sec = max([0;diff(t)]);
+gaps = diff(w.local_sec(matched));
+q.max_gap_sec = max([0;gaps]);
 q.max_abs_sec = nan(1,size(r,2));
 q.flank_sec = q.max_abs_sec;
 if ~isempty(t), q.max_abs_sec = max(abs(r),[],1); end
@@ -84,10 +101,12 @@ if ~isfinite(c.contrast_sec) || abs(c.contrast_sec)>0.015
     q.status = "Original contrast exceeds 15 ms";
 elseif any(q.count<3) || numel(t)<0.8*q.tested || any(diff(t)<=0)
     q.status = "Insufficient matched windows around the proposed change";
-elseif q.max_gap_sec>180
-    q.status = compose("Gap of %.1f s exceeds 180 s",q.max_gap_sec);
 elseif any(~isfinite(r),'all') || any(q.max_abs_sec>0.015) || any(abs(q.flank_sec)>0.015)
     q.status = "Residual delay or flank change exceeds 15 ms";
+elseif nnz(gaps>180)>1 || q.max_gap_sec>240
+    q.status = compose("Multiple gaps over 180 s or gap too large (maximum %.1f s)",q.max_gap_sec);
+elseif q.max_gap_sec>180
+    q.status = "check gap";
 else
     q.status = "within tolerance";
 end

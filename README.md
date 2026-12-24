@@ -773,12 +773,25 @@ unresolved change in leading mode still requires review. For each proposing
 pair, [check the common clock](helper_functions/verify_retained_drift.m)
 using its regular windows in the same segment up to eight minutes on either
 side. Require three or more observations in each five-minute flank and in
-the central six minutes, with at most 180 s between consecutive centers.
+the central six minutes. Normally consecutive centers must be at most 180 s apart.
 The original contrast, every absolute residual and the absolute difference
 between flank medians must each be at most 15 ms.
 
+If the only failure is a single gap over 180 s and at most 240 s, check
+[short-window coverage](helper_functions/check_drift_gap.m) for that pair
+and segment. Three accepted 10 or 20 s windows must span both halves, with
+at most 120 s between centers including the two regular endpoints. Keep
+the windows disjoint from one another and the endpoints, including 3 s of
+filter padding on each side. Require the same peak sign as both endpoints.
+Every eligible short-window residual must be within ±15 ms, even for windows
+outside the chosen three. These observations contribute only to coverage.
+They never increase regular counts or support a new slope through this check.
+
 After resampling, require at least 80% of the original accepted observations
-to be confirmed at the same times with the same pair and peak sign. Repeat
+on the regular grid to be confirmed at the same times with the same pair
+and peak sign. Any gap exception must retain its original endpoints and
+pass again using only confirmed short windows at identical centers, widths
+and polarity. A new long gap at delivery requires review. Repeat
 the limits on both original and delivered residuals for these matches.
 Failure stops export. All recording-wide, regional and interruption checks
 still apply. These thresholds are provisional.
@@ -882,7 +895,9 @@ rejected measurements, comparison models and boundary sensitivity ranges.
 `fit.rates` records the five slopes in ppm and their consistency check.
 `corroborating_pairs` lists supporting comparisons. For proposals retained
 without a correction, `retention` and `retention_delivery` record the
-original and matched coverage, residuals and flank differences.
+original and matched coverage, residuals and flank differences. When short
+windows supply coverage, `gap` includes the regular endpoints, eligible
+observations, selected centers and maximum spacing in seconds.
 `step4_6_drift_zoneNN.png` shows each candidate, including rejected ones.
 `step6_drift_zoneNN_delivery.png` compares an applied correction with the
 remeasured signal. The diagnostic time axis starts at the segment's first

@@ -7,6 +7,7 @@ limits = [max(interval(1),candidate.center_sec-480), ...
           min(interval(2),candidate.center_sec+480)];
 probe.candidate = candidate;
 probe.interval_sec = limits;
+probe.regular_width_sec = physiology_window_seconds(segment);
 probe.polarity = polarity;
 for width = [10 20]
     w = measure_physiology_lags(segment,eeg,edf,header,signal_headers,signals, ...
