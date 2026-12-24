@@ -2,7 +2,7 @@ function probe = select_drift_evidence(probe)
 %SELECT_DRIFT_EVIDENCE Resolve one local change without averaging modalities.
 % Individual QRS measurements have the finest support. Prefer the shorter
 % windows when both lengths support the same change. If an apparently
-% instantaneous change is unresolved on the finest usable grid, stop.
+% instantaneous change is unresolved, it cannot authorize a correction.
 pairs = ["ECG","EOG_M2","EOG_bipolar","ECG","EOG_M2","EOG_bipolar","ECG"];
 widths = [0.25 10 10 10 20 20 20];
 measurements = cell(size(pairs));
@@ -20,6 +20,7 @@ for i = 1:numel(pairs)
     if any(accepted) && abs(mean(sign(w.peak_r(accepted))))<0.8
         model.status = "review";
         model.reason = "Inconsistent polarity in local observations";
+        model.corroboration_only = false;
     end
     if model.status=="linear"
         t = w.time_sec(accepted)-probe.candidate.center_sec;
@@ -53,6 +54,10 @@ probe.before = measurements{idx};
 probe.fit = models(idx);
 probe.status = probe.fit.status;
 probe.reason = probe.fit.reason;
+probe.corroborating_pairs = strings(0,1);
+% Only an unsupported proposal can be considered for the bounded ordinary
+% clock check. Never waive disagreements involving a credible local fit.
+probe.allow_retention = probe.status=="review" && ~any(status=="accepted");
 if probe.status=="review", return, end
 z = probe.fit.zone;
 if probe.status=="accepted" && (sign(z(3))~=sign(probe.candidate.contrast_sec) || ...
@@ -66,17 +71,24 @@ end
 for i = 1:numel(models)
     if i==idx, continue, end
     other = models(i);
-    if other.status=="accepted"
+    independent = pairs(i)~=probe.pair;
+    supports = false;
+    if other.status=="accepted" || (probe.status=="accepted" && other.corroboration_only)
         % Compare corrections at every change in slope. Small pair-specific
         % offsets are permitted, a different signed increment is not.
         knots = unique([z(1:2),other.zone(1:2)]);
         change = @(a) a(3)*min(1,max(0,(knots-a(1))/(a(2)-a(1))));
-        conflict = max(abs(change(z)-change(other.zone)))>0.005;
+        conflict = sign(z(3))~=sign(other.zone(3)) || ...
+            max(abs(change(z)-change(other.zone)))>0.005;
+        supports = ~conflict;
     else
         w = measurements{i};
-        t = w.time_sec(w.status=="accepted");
-        y = w.delay_sec(w.status=="accepted");
+        use = w.status=="accepted";
+        t = w.time_sec(use);
+        y = w.delay_sec(use);
         if isempty(t), continue, end
+        % A comparison that switches polarity cannot corroborate a ramp.
+        if independent && abs(mean(sign(w.peak_r(use))))<0.8, continue, end
         % Test any conflicting comparison with real support on both sides.
         % A short window grid can be too sparse to fit a second slope.
         if probe.status=="accepted"
@@ -99,12 +111,28 @@ for i = 1:numel(models)
                 abs(other.step(2))>=0.005 && widths(i)<=probe.width_sec;
             conflict = conflict || unresolved || ...
                 (probe.status=="accepted" && other.status=="linear" && abs(z(3))>0.005);
+            if probe.status=="accepted" && independent
+                % A different pair can resolve the change even if it cannot
+                % estimate both knots itself. Compare its observed rise at
+                % the proposed knots, allowing a fixed pair-specific offset.
+                x = t(inner);
+                r = residual(inner);
+                [a,b] = find(triu(true(numel(x)),1));
+                rise = diff(edges)*median((r(b)-r(a))./(x(b)-x(a)));
+                supports = sign(rise)==sign(z(3)) && abs(rise-z(3))<=0.005 ...
+                    && sign(jump)==sign(z(3));
+                conflict = conflict || ~supports;
+            end
         end
     end
     if conflict
         probe.status = "review";
-        probe.reason = "Fine timing evidence disagrees across measurements";
+        probe.reason = "Fine timing evidence disagrees with " + pairs(i) + ...
+            " (" + widths(i) + " s)";
         return
+    end
+    if independent && supports
+        probe.corroborating_pairs = unique([probe.corroborating_pairs; pairs(i)],'stable');
     end
 end
 end

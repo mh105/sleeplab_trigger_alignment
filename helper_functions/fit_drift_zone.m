@@ -8,10 +8,12 @@ function result = fit_drift_zone(t,y,width_sec)
 % cv_mae_sec compares [ramp jump line] inside the proposed transition.
 % boundary_range_sec contains the earliest and latest [start end] across
 % refits. spread_sec measures uncertainty in the correction itself.
+% rates measures observed extra drift in overlapping half-zone windows.
 result = struct('status',"review",'reason',"Insufficient local data", ...
     'zone',nan(1,3),'baseline',nan(1,2),'step',nan(1,2), ...
     'step_baseline',nan(1,2),'cv_mae_sec',nan(1,3), ...
-    'boundary_range_sec',nan(2),'spread_sec',NaN);
+    'boundary_range_sec',nan(2),'spread_sec',NaN,'rates',[], ...
+    'corroboration_only',false);
 t = double(t(:));
 y = double(y(:));
 if numel(t) < 18 || numel(y) ~= numel(t) || any(~isfinite([t;y])) || ...
@@ -24,6 +26,7 @@ result.baseline = ramp(1:2);
 result.zone = ramp([4 5 3]);
 result.step_baseline = jump(1:2);
 result.step = jump([4 3]);
+result.rates = drift_zone_rates(t,y,width_sec,result.zone,ramp(2));
 if max(abs([jump(3),ramp(3)])) < 0.005
     result.status = "linear";
     result.reason = "No material local change";
@@ -87,6 +90,11 @@ elseif result.spread_sec>0.005 || any(sign(fits(:,3))~=sign(ramp(3)))
     result.reason = "Unstable timing under local block deletion";
 elseif errors(ceil(0.95*numel(errors)))>0.015
     result.reason = "Excessive local held-out error";
+elseif result.rates.status~="consistent"
+    result.reason = "Within-zone rates show " + result.rates.status;
+    % A well-predicted ramp with sparse half-windows may confirm another
+    % pair's knots. It cannot establish a correction by itself.
+    result.corroboration_only = result.rates.status=="insufficient coverage";
 else
     result.status = "accepted";
     result.reason = "Supported temporary rate change";

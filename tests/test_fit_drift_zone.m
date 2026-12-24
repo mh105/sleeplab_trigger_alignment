@@ -22,7 +22,42 @@ for trial = [1 60 .010 .25; 10 300 -.050 10]'
     verifyEqual(testCase,fit.baseline*[1;t(1)],0.42+t(1)*8e-6,'AbsTol',.001)
     verifyLessThan(testCase,fit.cv_mae_sec(1),min(fit.cv_mae_sec(2:3)))
     verifyLessThan(testCase,fit.spread_sec,.005)
+    verifyEqual(testCase,fit.rates.status,"consistent")
+    verifyEqual(testCase,sign(fit.rates.ppm),sign(trial(3))*ones(1,5))
 end
+end
+
+function testRatesUseObservedDelaysAndRemoveOrdinaryDrift(testCase)
+t = (0:2:200)';
+% A positive total slope can still represent a deceleration.
+y = 0.55 + 100e-6*t;
+check = drift_zone_rates(t,y,1,[0 200 -.02],200e-6);
+verifyEqual(testCase,check.ppm,-100*ones(1,5),'AbsTol',1e-7)
+verifyEqual(testCase,check.status,"consistent")
+% Same endpoints but markedly different first and last rates.
+for second = [30 -30]
+    y = (150*min(t,100)+second*max(t-100,0))*1e-6;
+    check = drift_zone_rates(t,y,1,[0 200 y(end)],0);
+    if second>0
+        verifyEqual(testCase,check.status,"inconsistent magnitude")
+        verifyEqual(testCase,check.ratio,5,'AbsTol',1e-8)
+    else
+        verifyEqual(testCase,check.status,"inconsistent direction")
+    end
+end
+end
+
+function testRateCoverageAndDuration(testCase)
+t = (0:120)';
+for keep = {t<20 | t>55, t>=20, mod(t,20)==0}
+    x = t(keep{1});
+    check = drift_zone_rates(x,1e-4*x,.25,[0 120 .012],0);
+    verifyEqual(testCase,check.status,"insufficient coverage")
+end
+check = drift_zone_rates(t,t*1e-4,.25,[0 29 .0029],0);
+verifyEqual(testCase,check.status,"shorter than 30 s")
+check = drift_zone_rates(t,t*1e-4,.25,[0 30 .003],0);
+verifyEqual(testCase,check.status,"consistent")
 end
 
 function testStraightLineWithIsolatedOutlier(testCase)
