@@ -1,7 +1,7 @@
 function [final_eeg_data, matched_edf_sample_mask] = ...
     concatenate_eeg_segments( ...
     eeg_segment_data, matched_segments, edf_input, ...
-    aligned_eeg_channel_names, valid_ranges)
+    aligned_eeg_channel_names, valid_ranges, restarts)
 %CONCATENATE_EEG_SEGMENTS Place aligned channels on the EDF scalp timeline.
 %   Unmatched samples before, between, and after the segments remain zero,
 %   including auxiliary channels that will not be substituted into the EDF.
@@ -10,6 +10,8 @@ function [final_eeg_data, matched_edf_sample_mask] = ...
 %   Optional VALID_RANGES contains one row [first last] per segment
 %   in local one-based scalp samples. Only supported samples are placed
 %   on the timeline and included in the mask.
+%   Internal clinical outages in RESTARTS remove support without changing
+%   the trigger segments. Times are relative to the first paired EDF pulse.
 
 n_segments = height(matched_segments);
 assert(n_segments > 0 && numel(eeg_segment_data) == n_segments, ...
@@ -93,6 +95,22 @@ for segment_i = 1:n_segments
         eeg_segment_data{segment_i}(:, first:last);
     matched_edf_sample_mask(valid_start:valid_end) = true;
     previous_end_sample = end_sample;
+end
+
+if nargin>=6 && ~isempty(restarts)
+    within = restarts.before_segment==restarts.after_segment;
+    first_sample = 1+(matched_segments.edf_start_sample(1)-1)*scalp_samples_per_trigger_sample;
+    for j = find(within)'
+        first = first_sample+ceil(restarts.flat_start_sec(j)*edf_input.Fs);
+        last = first_sample+ceil(restarts.flat_end_sec(j)*edf_input.Fs)-1;
+        assert(first>=1 && last<=edf_eeg_total_sample_count && first<=last, ...
+            'concatenate_eeg_segments:InvalidOutage','Clinical outage is outside the EDF.')
+        % Step 6 must already have omitted these samples. Never count padding
+        % in clinical lead selection or voltage checks, including zero shifts.
+        assert(~any(final_eeg_data(:,first:last),'all'), ...
+            'concatenate_eeg_segments:MissingPadding','Expected zero HD data inside the clinical outage.')
+        matched_edf_sample_mask(first:last) = false;
+    end
 end
 
 end

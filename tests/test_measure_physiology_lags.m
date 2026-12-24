@@ -144,6 +144,59 @@ for system = ["HD-EEG","EDF"]
 end
 end
 
+function testClinicalRestartOnOneTriggerClock(testCase)
+% Two copies of the same broadband sources with a known timing step. All
+% EDF clinical leads stop for 15.25 s while HD keeps its trigger clock.
+duration = 1440;
+gap = [1028.25 1043.5];
+args = make_fixture(128,duration,.425,9e-6,.003,8.5e-6);
+later = make_fixture(128,duration,1.407,9e-6,.003,8.5e-6);
+seg = args{1};
+seg.edf_duration_sec = duration;
+seg.trigger_mode = "continuous";
+args{1} = seg;
+first = seg.eeg_start_sample+round(mean(gap)*500);
+args{2}.EEG.data(:,first:end) = later{2}.EEG.data(:,first:end);
+origin = (seg.edf_start_sample-1)/128;
+extra = {'Fp1','Fp2','F3','F4','C3','C4','O1','O2','M1'};
+for k = 1:numel(extra)
+    args{5}(end+1) = args{5}(1);
+    args{5}(end).signal_labels = extra{k};
+    args{6}{end+1} = args{6}{1};
+end
+for k = 1:numel(args{6})
+    fs = args{5}(k).samples_in_record/args{4}.data_record_duration;
+    args{6}{k}(1+(origin+gap(1))*fs:(origin+gap(2))*fs) = 0;
+end
+r = detect_edf_restarts(args{1},args{3:6},"continuous");
+assertEqual(testCase,r{:,:},[1 1 gap gap])
+args{3}.clinical_outages_sec = origin+gap;
+raw = measure_physiology_lags(args{:});
+verifyTrue(testCase,all(raw.time_sec+18<=gap(1) | raw.time_sec-18>=gap(2)))
+[w,clock] = recording_physiology_windows({raw},seg,128,[0 duration]);
+clock.restarts = r;
+verifyEmpty(testCase,detect_drift_zones(w,1,r))
+fit = fit_recording_drift(w,clock,{},"continuous");
+verifyEqual(testCase,fit.restarts.shift_sec,.982,'AbsTol',.001)
+local = segment_physiology_timing(fit,clock,[0 duration]);
+[input,labels] = truncate_eeg_segments(seg,args{2},{'VEOGL','M2','Fp2'},{},true);
+[data,~,bounds] = resample_eeg_segments(input,seg,args{3},labels,false,local);
+aligned = struct('data',data{1},'labels',{labels},'valid_range',bounds);
+delivered = measure_physiology_lags(args{:},aligned);
+after = recording_physiology_windows({delivered},seg,128,[0 duration]);
+[delivery,confirmed] = verify_physiology_alignment(w,after,fit,duration,[]);
+verifyLessThan(testCase,delivery.p95_abs_sec,.001)
+report = verify_edf_restarts(w,fit,confirmed);
+verifyEqual(testCase,report.status,"verified")
+[output,mask] = concatenate_eeg_segments(data,seg,args{3},labels,bounds,r);
+usable = usable_edf_mask(mask,seg,args{3},[0 duration]);
+idx = 1+(origin+gap(1))*256:(origin+gap(2))*256;
+verifyEqual(testCase,numel(idx),3904)
+verifyFalse(testCase,any(usable(idx)))
+verifyTrue(testCase,all(usable([idx(1)-1 idx(end)+1])))
+verifyEqual(testCase,nnz(output(:,idx)),0)
+end
+
 function testCardiacOnlyVerificationOnResampledSamples(testCase)
 % A dead E1 disables both EOG comparisons. The delivered cardiac row
 % must pass through the same resampling map as the three HD outputs.

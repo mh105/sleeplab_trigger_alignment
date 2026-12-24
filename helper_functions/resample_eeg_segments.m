@@ -25,7 +25,9 @@ function [resampled_eeg_segment_data, sanity_figure_handles, valid_ranges] = ...
 %   advances HD. Without TIMING the trigger mapping is unchanged.
 %   VALID_RANGES gives the one-based inclusive local scalp sample bounds
 %   [first last] for each segment. Columns outside these bounds remain
-%   zero and must be excluded from the matched mask in Step 7.
+%   zero and must be excluded from the matched mask in Step 7. The same
+%   applies to any clinical restart interval [start,end) within a segment.
+%   When these occur, both QA plots use the longest uninterrupted span.
 
 if nargin < 5
     plot_sanity_check = false;
@@ -109,12 +111,15 @@ for segment_i = 1:n_segments
 
     % Determine support only after composing both fits. The fitted clock
     % need not cross either endpoint, even without physiology enabled.
-    [source_offset, effective_hd_eeg_Fs, knots] = hd_sample_map( ...
+    [source_offset, effective_hd_eeg_Fs, knots, gaps] = hd_sample_map( ...
         matched_segments(segment_i,:), edf_duration_sec, timing(segment_i));
     fprintf(['  Segment %d HD lookup from first matched sample: ' ...
         '%+.6f samples at EDF segment start, '],segment_i,source_offset)
     if ~isempty(knots)
         effective_hd_eeg_Fs = diff(knots(:,2)) ./ diff(knots(:,1));
+        % The unobserved interval between two offset estimates says
+        % nothing about sampling rate. Never use it for filter design.
+        effective_hd_eeg_Fs(ismember(knots(1:end-1,1),gaps(:,1))) = [];
         fprintf('%.9f to %.9f samples per EDF second.\n', ...
             min(effective_hd_eeg_Fs),max(effective_hd_eeg_Fs))
     else
@@ -123,6 +128,9 @@ for segment_i = 1:n_segments
     valid_range = supported_range(source_offset, effective_hd_eeg_Fs, ...
         eeg_sample_span, edf_Fs, expected_sample_count, segment_i, knots);
     valid_ranges(segment_i, :) = valid_range;
+    % Zero-based, half-open EDF sample intervals. Round both limits up
+    % so the first recovered sample uses the new offset immediately.
+    gap_samples = ceil(gaps * edf_Fs);
     if valid_range(1) > 1 || valid_range(2) < expected_sample_count
         fprintf(['  Segment %d: masking %d leading and %d trailing ' ...
             'scalp samples outside HD support.\n'],segment_i, ...
@@ -154,7 +162,7 @@ for segment_i = 1:n_segments
     resampled_segment = resample_with_antialiasing_kaiser_sinc( ...
         processed_eeg_segment, eeg_sample_span, ...
         round(target_sample_span), effective_hd_eeg_Fs, edf_Fs, ...
-        source_offset, valid_range, segment_i, n_segments, knots);
+        source_offset, valid_range, segment_i, n_segments, knots, gap_samples);
 
     assert(size(resampled_segment, 2) == expected_sample_count, ...
         'resample_eeg_segments:UnexpectedResampledLength', ...
@@ -164,6 +172,16 @@ for segment_i = 1:n_segments
     resampled_eeg_segment_data{segment_i} = resampled_segment;
 
     if plot_sanity_check
+        if ~isempty(gap_samples)
+            % Use a contiguous interval on both grids. Including padding
+            % would dilute the Welch spectrum and misrepresent the trace.
+            starts = max(valid_range(1),[valid_range(1);gap_samples(:,2)+1]);
+            stops = min(valid_range(2),[gap_samples(:,1);valid_range(2)]);
+            [~,longest] = max(stops-starts);
+            valid_range = [starts(longest) stops(longest)];
+            fprintf('  Segment %d: resampling QA uses uninterrupted EDF seconds %.3f to %.3f.\n', ...
+                segment_i,(valid_range(1)-1)/edf_Fs,(valid_range(2)-1)/edf_Fs)
+        end
         output_time_sec = ((valid_range(1) - 1):(valid_range(2) - 1))' ...
             / edf_Fs;
         plot_context_sample_span = min( ...
@@ -248,7 +266,7 @@ end
 function resampled_data = resample_with_antialiasing_kaiser_sinc( ...
     data, input_sample_span, output_sample_span, ...
     effective_hd_eeg_Fs, edf_Fs, source_offset, ...
-    valid_range, segment_i, n_segments, knots)
+    valid_range, segment_i, n_segments, knots, gap_samples)
 
 [normalized_cutoff, kernel_offset, kernel_window] = ...
     design_antialiasing_kaiser_sinc(effective_hd_eeg_Fs, edf_Fs);
@@ -263,6 +281,13 @@ for first_output_index = first_valid:output_block_size:last_valid
     output_index = (first_output_index:min( ...
         first_output_index + output_block_size - 1, ...
         last_valid))';
+    if ~isempty(gap_samples)
+        % Leave the outage at zero without evaluating any fractional
+        % sample position across the timing discontinuity.
+        masked = any(output_index >= gap_samples(:,1)' & output_index < gap_samples(:,2)',2);
+        output_index(masked) = [];
+        if isempty(output_index), continue, end
+    end
     source_position = source_samples(output_index, source_offset, ...
         effective_hd_eeg_Fs, edf_Fs, knots);
     % Only roundoff at supported endpoints can exceed the input span.
