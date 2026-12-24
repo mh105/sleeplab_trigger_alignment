@@ -1,13 +1,15 @@
-function fit = fit_recording_drift(windows,clock,probes)
+function [fit,probes,issue] = fit_recording_drift(windows,clock,probes,trigger_mode)
 %FIT_RECORDING_DRIFT Reconcile measured changes with one ordinary EDF drift.
 % Each probe belongs to one segment. Boundaries are local to that segment.
 % The recording fit uses only the original, evenly spaced measurements.
+% Request ISSUE to save the failed retention diagnostics before stopping.
 zones = zeros(0,3);
 selected = [];
 for k = 1:numel(probes)
     p = probes{k};
     s = p.candidate.segment;
-    if p.status=="review"
+    if p.status=="review" && ~(nargin>=4 && trigger_mode=="continuous" && ...
+            isfield(p,'allow_retention') && p.allow_retention)
         error('fit_physiology_alignment:UnresolvedChange', ...
             'Segment %d near %.1f s requires review. %s.',s,p.candidate.center_sec,p.reason)
     elseif p.status=="accepted"
@@ -16,8 +18,19 @@ for k = 1:numel(probes)
     end
 end
 fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones);
-if isempty(selected), return, end
+if ~isempty(selected)
+    fit = reconcile_zones(fit,windows,clock,probes,selected,zones);
+end
+% Test unresolved small contrasts against the final common clock, including
+% any supported changes elsewhere. Delivery is checked again in Step 6.
+[probes,issue] = verify_retained_drift(probes,windows,fit);
+if ~isempty(issue)
+    fit = [];
+    if nargout<3, throw(issue), end
+end
+end
 
+function fit = reconcile_zones(fit,windows,clock,probes,selected,zones)
 % Hold the independently validated knots fixed. Alternate between the
 % ordinary slope from the ten bins and robust changes between flanks with
 % that slope removed. Dense beats estimate increments, never bin weights.

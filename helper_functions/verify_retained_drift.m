@@ -1,0 +1,94 @@
+function [probes,issue] = verify_retained_drift(probes,windows,fit,confirmed)
+%VERIFY_RETAINED_DRIFT Bound the error of leaving a small proposal uncorrected.
+% Step 4 uses original windows. Step 6 repeats both checks on the same
+% windows confirmed by verify_physiology_alignment, including secondary pairs.
+% Candidate times are segment-local. Evaluate the fit in recording time.
+issue = [];
+delivery = nargin>=4;
+for k = 1:numel(probes)
+    p = probes{k};
+    if delivery
+        if p.status~="retained", continue, end
+    elseif p.status~="review" || ~isfield(p,'allow_retention') || ~p.allow_retention
+        continue
+    end
+    candidates = p.candidate;
+    if isfield(p,'contrasts'), candidates = p.contrasts; end
+    checks = cell(height(candidates),1);
+    for j = 1:height(candidates)
+        c = candidates(j,:);
+        relative = windows.local_sec-c.center_sec;
+        use = windows.segment==c.segment & windows.pair==c.pair & ...
+            windows.status=="accepted" & relative>=-480 & relative<480;
+        w = windows(use,:);
+        r = w.delay_sec-physiology_delay(fit,w.time_sec);
+        if delivery
+            a = confirmed(use,:);
+            assert(isequal(w.time_sec,a.time_sec) && isequal(w.segment,a.segment) && ...
+                isequal(w.pair,a.pair),'verify_retained_drift:WindowMismatch', ...
+                'Expected identical segments, pairs and window centers.')
+            matched = a.status=="accepted" & sign(a.peak_r)==sign(w.peak_r);
+            r = [r a.delay_sec];
+        else
+            matched = true(height(w),1);
+        end
+        checks{j} = check_contrast(c,relative(use),r,matched);
+        q = checks{j};
+        fprintf(['  %s, segment %d at %.2f min, no extra slope. Matched %d/%d ' ...
+            '(%d/%d/%d), max gap %.1f s, peak residual %.2f ms, ' ...
+            'max flank difference %.2f ms. %s\n'],c.pair,c.segment,c.center_sec/60, ...
+            sum(q.count),q.tested,q.count,q.max_gap_sec,1000*max(q.max_abs_sec), ...
+            1000*max(abs(q.flank_sec)),q.status)
+        if q.status~="within tolerance" && isempty(issue)
+            issue = MException('fit_physiology_alignment:UnresolvedChange', ...
+                'Segment %d, %s near %.1f s requires review. %s.', ...
+                c.segment,c.pair,c.center_sec,q.status);
+        end
+    end
+    failed = find(cellfun(@(q) q.status~="within tolerance",checks),1);
+    if ~isempty(failed)
+        probes{k}.status = "review";
+        probes{k}.reason = checks{failed}.status;
+    end
+    if delivery
+        probes{k}.retention_delivery = [checks{:}];
+    else
+        probes{k}.retention = [checks{:}];
+        if isempty(failed)
+            probes{k}.status = "retained";
+            fprintf('  WARNING: Zone %d retains the common clock pending delivery checks. %s.\n', ...
+                k,p.reason)
+        end
+    end
+end
+end
+
+function q = check_contrast(c,t,r,matched)
+q.tested = numel(t);
+q.pair = c.pair;
+q.center_sec = c.center_sec;
+q.contrast_sec = c.contrast_sec;
+t = t(matched);
+r = r(matched,:);
+left = t< -180;
+right = t>=180;
+q.count = [nnz(left) nnz(~left & ~right) nnz(right)];
+q.max_gap_sec = max([0;diff(t)]);
+q.max_abs_sec = nan(1,size(r,2));
+q.flank_sec = q.max_abs_sec;
+if ~isempty(t), q.max_abs_sec = max(abs(r),[],1); end
+if any(left) && any(right)
+    q.flank_sec = median(r(right,:),1)-median(r(left,:),1);
+end
+if ~isfinite(c.contrast_sec) || abs(c.contrast_sec)>0.015
+    q.status = "Original contrast exceeds 15 ms";
+elseif any(q.count<3) || numel(t)<0.8*q.tested || any(diff(t)<=0)
+    q.status = "Insufficient matched windows around the proposed change";
+elseif q.max_gap_sec>180
+    q.status = compose("Gap of %.1f s exceeds 180 s",q.max_gap_sec);
+elseif any(~isfinite(r),'all') || any(q.max_abs_sec>0.015) || any(abs(q.flank_sec)>0.015)
+    q.status = "Residual delay or flank change exceeds 15 ms";
+else
+    q.status = "within tolerance";
+end
+end

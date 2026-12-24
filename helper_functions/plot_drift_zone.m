@@ -7,6 +7,9 @@ fit = probe.fit;
 z = fit.zone;
 limits = probe.interval_sec;
 label = sprintf('Segment %d   |   %s   |   %s',probe.candidate.segment,probe.pair,probe.reason);
+if probe.status=="retained"
+    label = ['Common clock retained   |   ' label];
+end
 if delivered
     if isempty(issue)
         label = [label '   |   Delivery verified'];
@@ -45,18 +48,20 @@ plot(ax,w.time_sec(good)/60,w.delay_sec(good)*1000,'.','Color',[.08 .44 .73], ..
 if all(isfinite(z)) && z(2)>z(1)
     local = struct('offset_sec',fit.baseline(1),'drift_sec_per_sec',fit.baseline(2),'zones',z);
     t = physiology_knots(local,limits);
+    model_label = 'Local ramp';
+    if probe.status~="accepted", model_label = 'Unused ramp'; end
     plot(ax,t/60,1000*physiology_delay(local,t),'-','LineWidth',2,'Color',[.84 .3 .04], ...
-        'DisplayName','Local ramp')
+        'DisplayName',model_label)
     t = [limits(1) fit.step(1) fit.step(1) limits(2)];
     y = fit.step_baseline(1)+fit.step_baseline(2)*t+[0 0 1 1]*fit.step(2);
     plot(ax,t/60,1000*y,'--','LineWidth',1.5,'Color',[.3 .3 .3],'DisplayName','Alternative jump')
-    if ~isempty(timing)
-        t = physiology_knots(timing,limits);
-        plot(ax,t/60,1000*physiology_delay(timing,t),'-','Color',[.02 .53 .38], ...
-            'LineWidth',1.8,'DisplayName','Applied model')
-    end
     title(ax,sprintf('Local change %+.2f ms over %.1f s   |   Prediction spread %.2f ms', ...
         1000*z(3),z(2)-z(1),1000*fit.spread_sec))
+end
+if ~isempty(timing)
+    t = physiology_knots(timing,limits);
+    plot(ax,t/60,1000*physiology_delay(timing,t),'-','Color',[.02 .53 .38], ...
+        'LineWidth',1.8,'DisplayName','Recording model')
 end
 legend(ax,'Location','northoutside','Orientation','horizontal','Box','off')
 ylabel(ax,'HD delay (ms)')

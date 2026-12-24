@@ -735,18 +735,55 @@ never split a recording or cause padding.
    than the larger of 0.4 ms and 15% of its own error. Require at most
    5 ms spread in predicted delay across refits and 15 ms held-out
    absolute p95. These local limits are provisional.
-4. [Compare the evidence](helper_functions/select_drift_evidence.m).
-   Prefer supported beat timing, then short windows. The observations
-   at different resolutions overlap and do not count as independent
-   evidence. Contradictory well-supported changes, unresolved jumps
-   and unsupported transitions stop the run for review.
-5. [Fit the common clock](helper_functions/fit_recording_drift.m) with
+4. [Measure rate consistency](helper_functions/drift_zone_rates.m)
+   directly from the accepted delays after removing ordinary local drift.
+   A correction requires at least 30 s. Five overlapping windows each span
+   half the zone and start every eighth of its duration. Include only
+   observations fully inside the zone, assigned to windows by their centers.
+   Each window needs five or more centers, coverage in its first and last
+   quarters and no internal gap above 45% of its length. Use the median of
+   all pairwise slopes in each window. All five slopes must have the sign of
+   the added drift, with the largest magnitude at most twice the smallest.
+5. [Compare the evidence](helper_functions/select_drift_evidence.m).
+   Prefer supported beat timing, then short windows. Compare fitted changes
+   at every knot within 5 ms. For another reliable pair that cannot fit its
+   own knots, compare detrended flank medians with at least four observations
+   per side. A discrepancy above 7.5 ms blocks correction. With at least five
+   well-distributed interior observations, the observed slope across the
+   proposed duration must also support the same direction and increment
+   within 5 ms. A constant difference between pairs cancels. Contradictory
+   reliable evidence stops export. A ramp that passes the prediction
+   checks but has too few measurements in the five overlapping windows
+   can corroborate independently established knots. It cannot authorize
+   a correction alone. One signal can suffice when the others are unusable.
+   Multiple resolutions of one pair count only once.
+6. [Fit the common clock](helper_functions/fit_recording_drift.m) with
    the validated boundaries fixed. Alternate the ordinary slope from the
    original ten bins with signed increments from local flanks. Require
    convergence within 0.1 ms, agreement with the local changes within 5 ms
    and with the predicted boundary delays within 15 ms. Check the remaining
    ordinary intervals for residual trends above 15 ms where supported.
    Local observations never add votes to the recording-wide bins.
+
+#### Small changes without a supported local slope
+
+With continuous triggers, an unresolved proposal can retain the common
+clock with a warning. A conflict involving a supported correction or an
+unresolved change in leading mode still requires review. For each proposing
+pair, [check the common clock](helper_functions/verify_retained_drift.m)
+using its regular windows in the same segment up to eight minutes on either
+side. Require three or more observations in each five-minute flank and in
+the central six minutes, with at most 180 s between consecutive centers.
+The original contrast, every absolute residual and the absolute difference
+between flank medians must each be at most 15 ms.
+
+After resampling, require at least 80% of the original accepted observations
+to be confirmed at the same times with the same pair and peak sign. Repeat
+the limits on both original and delivered residuals for these matches.
+Failure stops export. All recording-wide, regional and interruption checks
+still apply. These thresholds are provisional.
+
+#### Recording-wide checks
 
 [fit_physiology_alignment](helper_functions/fit_physiology_alignment.m)
 fits each signal pair separately. These provisional limits apply across the
@@ -842,6 +879,10 @@ recording-wide results.
 
 The recording MAT file includes `probes` with segment-local observations,
 rejected measurements, comparison models and boundary sensitivity ranges.
+`fit.rates` records the five slopes in ppm and their consistency check.
+`corroborating_pairs` lists supporting comparisons. For proposals retained
+without a correction, `retention` and `retention_delivery` record the
+original and matched coverage, residuals and flank differences.
 `step4_6_drift_zoneNN.png` shows each candidate, including rejected ones.
 `step6_drift_zoneNN_delivery.png` compares an applied correction with the
 remeasured signal. The diagnostic time axis starts at the segment's first

@@ -249,10 +249,24 @@ while ~isempty(candidates)
     probe = refine_drift_zone(candidate,usable_intervals(s,:),polarities(s), ...
         matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
         signalCell_all,channel_overrides);
+    % If this group needs the common-clock fallback, check every proposing
+    % signal at its own center, including proposals merged during refinement.
+    group.center_sec = group.center_sec-clock.start_sec(s);
+    probe.contrasts = group;
     probes{end+1} = probe; %#ok<AGROW>
     fprintf('  %s (%s), %.2f s observations. %s\n',probe.pair,probe.status, ...
         probe.width_sec,probe.reason)
+    rates = probe.fit.rates;
+    if ~isempty(rates)
+        fprintf('  Extra rates (ppm) [%+.1f %+.1f %+.1f %+.1f %+.1f], %s.\n', ...
+            rates.ppm,rates.status)
+    end
     if probe.status=="accepted"
+        if isempty(probe.corroborating_pairs)
+            fprintf('  Only %s resolves this rate change.\n',probe.pair)
+        else
+            fprintf('  Corroborated by %s.\n',strjoin(probe.corroborating_pairs,', '))
+        end
         z = probe.fit.zone;
         fprintf(['  Local zone %.2f to %.2f s, extra %+.2f ms. Prediction spread %.2f ms. ' ...
             'Held-out MAE (ramp, step, line) %.2f, %.2f, %.2f ms.\n'], ...
@@ -260,7 +274,7 @@ while ~isempty(candidates)
     end
 end
 try
-    recording_fit = fit_recording_drift(pooled,clock,probes);
+    [recording_fit,probes,failure] = fit_recording_drift(pooled,clock,probes,trigger_mode);
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:')
         rethrow(exception)
@@ -314,7 +328,11 @@ writetable(range_report,range_file)
 save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes')
 for k = 1:numel(probes)
     probe = probes{k};
-    h = plot_drift_zone(probe,[],[]);
+    timing = [];
+    if probe.status=="retained" && ~isempty(recording_fit)
+        timing = correction(probe.candidate.segment);
+    end
+    h = plot_drift_zone(probe,timing,[]);
     figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
         subject_code,4,sprintf('6_drift_zone%02d',k));
 end
@@ -393,6 +411,8 @@ after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usab
 [delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
     clock.duration_sec,[],clock.usable_sec);
 if isempty(failure), failure = zone_failure; end
+[probes,retention_failure] = verify_retained_drift(probes,pooled,recording_fit,confirmed);
+if isempty(failure), failure = retention_failure; end
 [delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
 if isempty(failure)
     failure = regional_failure;
