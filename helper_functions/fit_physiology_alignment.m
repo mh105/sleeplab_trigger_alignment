@@ -1,10 +1,12 @@
-function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec, zones)
-%FIT_PHYSIOLOGY_ALIGNMENT Fit one delay and drift on elapsed EDF time.
+function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec, zones, restarts)
+%FIT_PHYSIOLOGY_ALIGNMENT Fit one shared drift on elapsed EDF time.
 % Pass [] as segment_i for recording-wide fitting. A segment number labels
 % standalone fits in diagnostics. Regional consistency is tested separately.
 % USABLE_SEC defaults to [0 duration_sec]. Supply windows from the usable
 % interval with times still relative to the first matched trigger.
 % ZONES optionally contains [start end signed_change] in EDF seconds.
+% RESTARTS contains independently detected EDF gaps. Only these boundaries
+% permit a new intercept. Refit both drift and intercepts in every fold.
 % Pair models describe the common baseline after removing validated ramps.
 % Fit each pair separately. Different channel biases must never become a
 % slope just because the available channels change during the night.
@@ -30,7 +32,8 @@ limits.ecg_only = 1.0;          % larger absolute delays require EOG corroborati
 
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
 good = windows.status == "accepted";
-model = nan(3,2);
+if nargin<6 || isempty(restarts), restarts = table(); end
+model = nan(3,2+height(restarts));
 cv95 = nan(3,1);
 counts = zeros(3,1);
 bin_counts = zeros(3,1);
@@ -64,8 +67,20 @@ assert(isnumeric(zones) && size(zones,2)==3 && all(isfinite(zones),'all') && ...
 increments = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',zones);
 windows.delay_sec = windows.delay_sec - physiology_delay(increments,windows.time_sec);
 knots = unique([usable_sec(:);zones(:,1);zones(:,2)]);
+limits.cuts = zeros(1,0);
+if ~isempty(restarts)
+    a = restarts.gap_start_sec;
+    b = restarts.gap_end_sec;
+    assert(all(a>usable_sec(1) & b<usable_sec(2) & a<b) && all(a(2:end)>b(1:end-1)) && ...
+        ~any(windows.time_sec>a' & windows.time_sec<b','all') && ...
+        ~any(zones(:,1)<b' & zones(:,2)>a','all'), ...
+        'fit_physiology_alignment:InvalidRestart','Restart gaps must separate observed intervals.')
+    knots = unique([knots;a;b]);
+    limits.cuts = (b'-usable_sec(1))/usable_duration;
+end
 limits.knots = (knots-usable_sec(1))/usable_duration;
 limits.added = physiology_delay(increments,knots);
+limits.design = design(limits.knots,limits.cuts);
 fprintf('\nPhysiology timing for %s (usable %.2f to %.2f of %.2f minutes)\n', ...
     label,usable_sec(1)/60,usable_sec(2)/60,duration_sec/60)
 for p = 1:numel(pairs)
@@ -132,15 +147,16 @@ line = model(primary,:);
 drift = line(2)/usable_duration;
 offset = line(1) - drift*usable_sec(1);
 fits = model(eligible,:);
-ends = [fits(:,1),sum(fits,2)];
-if any(max(ends,[],1)-min(ends,[],1) > limits.agreement) || ...
+profiles = fits*limits.design';
+if any(max(profiles,[],1)-min(profiles,[],1) > limits.agreement) || ...
+        any(max(fits(:,3:end),[],1)-min(fits(:,3:end),[],1) > limits.agreement) || ...
         max(fits(:,2))-min(fits(:,2)) > limits.stability
     error('fit_physiology_alignment:ConflictingEstimates', ...
         '%s has conflicting endpoint delays or drifts across %s.', ...
         label,strjoin(pairs(eligible),', '))
 end
 % The largest absolute delay can now occur at an interior slope change.
-actual = line(1)+line(2)*limits.knots+limits.added;
+actual = limits.design*line'+limits.added;
 if isscalar(eligible) && pairs(primary) == "ECG" && any(abs(actual) > limits.ecg_only)
     error('fit_physiology_alignment:ECGOnlyReviewRequired', ...
         ['Human review required. %s ECG delay (%+.2f to %+.2f ms) exceeds ' ...
@@ -152,8 +168,13 @@ timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usabl
     'reference',pairs(primary),'support',pairs(eligible), ...
     'pair_names',pairs,'populated_bins',bin_counts, ...
     'accepted_counts',counts,'pair_status',pair_status, ...
-    'held_out_p95_sec',cv95,'pair_models_sec',model);
+    'held_out_p95_sec',cv95,'pair_models_sec',model(:,1:2));
 timing.zones = zones;
+if ~isempty(restarts)
+    restarts.shift_sec = line(3:end)';
+    timing.restarts = restarts;
+    timing.pair_restart_shifts_sec = model(:,3:end);
+end
 % A whole-segment holdout provides an independent diagnostic where the
 % remaining reference windows can still support a recording-wide fit.
 timing.bin_holdout_sec = bin_medians(:,primary);
@@ -175,7 +196,7 @@ if ismember('segment',windows.Properties.VariableNames)
             end
             continue
         end
-        timing.segment_holdout_sec(s) = median(w.delay_sec(~keep)-line(1)-line(2)*t(~keep));
+        timing.segment_holdout_sec(s) = median(w.delay_sec(~keep)-design(t(~keep),limits.cuts)*line');
     end
 end
 fprintf('  Selected %s, advance %+.2f ms at first trigger, drift %+.3f ppm\n', ...
@@ -195,16 +216,28 @@ end
 function [line,p95,medians] = validate_fit(t,y,bin,limits,label,pair)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
-x = arrayfun(@(k) median(t(bin==k)),blocks);
-d = arrayfun(@(k) median(y(bin==k)),blocks);
-line = median_line(x,d);
-folds = zeros(numel(blocks),2);
-for k = 1:numel(blocks)
-    keep = blocks ~= blocks(k);
-    folds(k,:) = median_line(x(keep),d(keep));
+% Split a bin straddling an EDF restart, but hold out the entire bin
+% together. An ordinary HD disconnect never creates a new intercept.
+era = 1+sum(t>=limits.cuts,2);
+[cells,~,group] = unique([bin era],'rows');
+if ~isempty(limits.cuts)
+    n = numel(limits.cuts)+1;
+    populated = accumarray(group,1)>=limits.min_per_bin;
+    assert(all(accumarray(era,1,[n 1])>=10) && ...
+        all(accumarray(cells(populated,2),1,[n 1])>=3), ...
+        'fit_physiology_alignment:RestartCoverage', ...
+        '%s %s needs ten windows in at least three populated bins per EDF interval.',label,pair)
 end
-predictions = [line;folds];
-predictions(:,3) = sum(predictions,2);
+x = accumarray(group,t,[],@median);
+d = accumarray(group,y,[],@median);
+line = median_line(x,d,cells(:,2),false);
+folds = zeros(numel(blocks),numel(line));
+for k = 1:numel(blocks)
+    keep = cells(:,1) ~= blocks(k);
+    folds(k,:) = median_line(x(keep),d(keep),cells(keep,2),false);
+end
+models = [line;folds];
+predictions = [models models*limits.design'];
 if any(max(predictions,[],1)-min(predictions,[],1) > limits.stability)
     error('fit_physiology_alignment:UnstableTiming', ...
         '%s %s offset or drift changes by over %.1f ms under block deletion.', ...
@@ -212,21 +245,22 @@ if any(max(predictions,[],1)-min(predictions,[],1) > limits.stability)
 end
 if all(abs(predictions(:,2)) <= limits.negligible)
     % A tightly bounded zero drift is a meaningful estimate.
-    line = [median(d),0];
+    line = median_line(x,d,cells(:,2),true);
     for k = 1:numel(blocks)
-        folds(k,:) = [median(d(blocks~=blocks(k))),0];
+        keep = cells(:,1) ~= blocks(k);
+        folds(k,:) = median_line(x(keep),d(keep),cells(keep,2),true);
     end
 elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
     error('fit_physiology_alignment:AmbiguousDrift', ...
         '%s %s cannot distinguish drift from zero within %.1f ms.', ...
         label,pair,limits.negligible*1000)
 end
-if max(abs(line(1)+line(2)*limits.knots+limits.added)) > limits.max_delay
+if max(abs(limits.design*line'+limits.added)) > limits.max_delay
     error('fit_physiology_alignment:SearchLimit', ...
         '%s %s delay approaches the lag search boundary.',label,pair)
 end
 [~,index] = ismember(bin,blocks);
-residual = y-folds(index,1)-folds(index,2).*t;
+residual = y-sum(design(t,limits.cuts).*folds(index,:),2);
 medians = nan(10,1);
 medians(blocks) = arrayfun(@(k) median(residual(bin==k)),blocks);
 errors = sort(abs(residual));
@@ -238,9 +272,18 @@ if p95 > limits.prediction
 end
 end
 
-function line = median_line(x,y)
-% Theil-Sen slope for at most ten time-bin medians.
-[i,j] = find(triu(true(numel(x),numel(x)),1));
-slope = median((y(i)-y(j))./(x(i)-x(j)));
-line = [median(y-slope*x),slope];
+function line = median_line(x,y,era,zero_drift)
+% Only within-interval slopes inform the shared Theil-Sen estimate.
+% The signed changes of successive intercepts accumulate in EDF time.
+slope = 0;
+if ~zero_drift
+    [i,j] = find(triu(era==era',1));
+    slope = median((y(i)-y(j))./(x(i)-x(j)));
+end
+offsets = accumarray(era,y-slope*x,[],@median);
+line = [offsets(1) slope diff(offsets)'];
+end
+
+function A = design(t,cuts)
+A = [ones(size(t)) t t>=cuts];
 end

@@ -1,9 +1,10 @@
-function [fit,probes,issue] = fit_recording_drift(windows,clock,probes,trigger_mode)
+function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode)
 %FIT_RECORDING_DRIFT Reconcile measured changes with one ordinary EDF drift.
 % Each probe belongs to one segment. Boundaries are local to that segment.
 % The recording fit uses only the original, evenly spaced measurements.
 % Request ISSUE to save the failed retention diagnostics before stopping.
 zones = zeros(0,3);
+restart_checks = table();
 selected = [];
 for k = 1:numel(probes)
     p = probes{k};
@@ -17,17 +18,58 @@ for k = 1:numel(probes)
         zones(end+1,:) = p.fit.zone+[clock.start_sec(s) clock.start_sec(s) 0]; %#ok<AGROW>
     end
 end
-fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones);
+if isfield(clock,'restarts') && ~isempty(clock.restarts)
+    r = clock.restarts;
+    starts = clock.start_sec(:);
+    assert(nargin>=4 && trigger_mode=="continuous" && ...
+        all(r.after_segment==r.before_segment+1) && ...
+        all(r.before_segment>=1 & r.after_segment<=numel(starts)) && ...
+        all(r.gap_end_sec==starts(r.after_segment)) && ...
+        all((windows.segment>=r.after_segment')==(windows.time_sec>=r.gap_end_sec'),'all'), ...
+        'fit_physiology_alignment:InvalidRestart', ...
+        'Only a confirmed gap between adjacent continuous-mode segments may change the offset.')
+end
+fit = fit_clock(windows,clock,zones);
 if ~isempty(selected)
     fit = reconcile_zones(fit,windows,clock,probes,selected,zones);
 end
 % Test unresolved small contrasts against the final common clock, including
 % any supported changes elsewhere. Delivery is checked again in Step 6.
 [probes,issue] = verify_retained_drift(probes,windows,fit);
+if isempty(issue) && isfield(fit,'restarts')
+    [restart_checks,issue] = verify_edf_restarts(windows,fit);
+    fit.restart_checks = restart_checks;
+    disp(restart_checks,false)
+end
 if ~isempty(issue)
     fit = [];
     if nargout<3, throw(issue), end
 end
+end
+
+function fit = fit_clock(windows,clock,zones)
+% Do not introduce a free offset for an immaterial change. Refit the
+% restricted model and recheck all boundaries, including zero shifts.
+r = table();
+if isfield(clock,'restarts'), r = clock.restarts; end
+fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r);
+if isempty(r), return, end
+active = true(height(r),1);
+while any(active)
+    small = abs(fit.restarts.shift_sec)<=0.015;
+    if ~any(small), break, end
+    idx = find(active);
+    active(idx(small)) = false;
+    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r(active,:));
+end
+r.shift_sec = zeros(height(r),1);
+shifts = zeros(numel(fit.pair_names),height(r));
+if any(active)
+    r.shift_sec(active) = fit.restarts.shift_sec;
+    shifts(:,active) = fit.pair_restart_shifts_sec;
+end
+fit.restarts = r;
+fit.pair_restart_shifts_sec = shifts;
 end
 
 function fit = reconcile_zones(fit,windows,clock,probes,selected,zones)
@@ -54,7 +96,7 @@ for pass = 1:5
                 'The common drift changes zone %d by more than 5 ms or reverses its sign.',j)
         end
     end
-    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones);
+    fit = fit_clock(windows,clock,zones);
     if max(abs(zones(:,3)-previous))<0.0001, break, end
     if pass==5
         error('fit_physiology_alignment:UnstableZones','Zone amplitudes did not stabilize within 0.1 ms.')

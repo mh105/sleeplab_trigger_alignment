@@ -1,0 +1,97 @@
+function [report,failure] = verify_edf_restarts(before,fit,confirmed)
+%VERIFY_EDF_RESTARTS Bound the residual delay on both sides of each restart.
+% Use recording-wide EDF seconds and only regular windows from the adjacent
+% segments. At delivery the original accepted windows remain the denominator.
+report = table();
+failure = [];
+if ~isfield(fit,'restarts') || isempty(fit.restarts), return, end
+report = fit.restarts;
+n = height(report);
+report.reference = repmat(string(fit.reference),n,1);
+report.status = repmat("verified",n,1);
+report.conflict_pair = strings(n,1);
+metrics = nan(n,11);
+t = before.time_sec;
+accepted = before.status=="accepted";
+valid = isfinite(before.delay_sec) & isfinite(before.peak_r) & before.peak_r~=0;
+if nargin==3
+    if ~isequal(t,confirmed.time_sec) || ~isequal(before.segment,confirmed.segment) || ...
+            ~isequal(before.pair,confirmed.pair)
+        report.status(:) = "window mismatch";
+        failure = MException('fit_physiology_alignment:RestartEvidence', ...
+            'Restart verification requires identical window times, segments and pairs.');
+        if nargout<2, throw(failure), end
+        return
+    end
+    valid = valid & confirmed.status=="accepted" & isfinite(confirmed.peak_r) & ...
+        sign(confirmed.peak_r)==sign(before.peak_r);
+    residual = confirmed.delay_sec;
+else
+    residual = before.delay_sec-physiology_delay(fit,t);
+end
+matched = accepted & valid & isfinite(residual);
+pairs = unique([string(fit.reference); before.pair],'stable');
+limit = 0.015;
+for i = 1:n
+    % Clinical leads and the DC line can go flat at different times.
+    % Exclude both the clinical outage and the unmatched trigger interval.
+    left = min(report.flat_start_sec(i),report.gap_start_sec(i));
+    right = max(report.flat_end_sec(i),report.gap_end_sec(i));
+    for pair = pairs'
+        use = accepted & before.pair==pair;
+        a = flank(left-t,use & before.segment==report.before_segment(i), ...
+            matched,residual,before.peak_r,limit);
+        b = flank(t-right,use & before.segment==report.after_segment(i), ...
+            matched,residual,before.peak_r,limit);
+        change = b.center-a.center;
+        if pair~=fit.reference
+            % A constant difference between leads cancels. A reliable
+            % secondary comparison can still contradict the fitted shift.
+            if a.stable && b.stable && abs(change)>limit
+                report.conflict_pair(i) = pair;
+                report.status(i) = "conflicting change in " + pair;
+                break
+            end
+            continue
+        end
+        metrics(i,:) = [a.tested b.tested a.count b.count a.nearest b.nearest ...
+            a.center b.center a.p95 b.p95 change];
+        if ~a.covered || ~b.covered
+            report.status(i) = "insufficient coverage";
+        elseif ~a.consistent_sign || ~b.consistent_sign
+            report.status(i) = "inconsistent local peak polarity";
+        elseif max([abs(a.center) abs(b.center) a.p95 b.p95])>limit
+            report.status(i) = "residual delay exceeds 15 ms";
+        elseif abs(change)>limit
+            report.status(i) = "residual change exceeds 15 ms";
+        end
+    end
+    if report.status(i)~="verified" && isempty(failure)
+        failure = MException('fit_physiology_alignment:RestartEvidence', ...
+            'EDF restart between segments %d and %d requires review. %s.', ...
+            report.before_segment(i),report.after_segment(i),report.status(i));
+    end
+end
+report = [report array2table(metrics,'VariableNames', ...
+    {'tested_before','tested_after','matched_before','matched_after', ...
+    'nearest_before_sec','nearest_after_sec','median_before_sec','median_after_sec', ...
+    'p95_before_sec','p95_after_sec','residual_change_sec'})];
+if ~isempty(failure) && nargout<2, throw(failure), end
+end
+
+function f = flank(distance,use,matched,residual,peak,limit)
+tested = use & distance>0 & distance<=1800;
+keep = tested & matched;
+f = struct('tested',nnz(tested),'count',nnz(keep),'nearest',NaN, ...
+    'center',NaN,'p95',NaN,'covered',false,'consistent_sign',false,'stable',false);
+if ~f.count, return, end
+f.nearest = min(distance(keep));
+y = residual(keep);
+f.center = median(y);
+errors = sort(abs(y));
+f.p95 = errors(ceil(0.95*f.count));
+f.covered = f.count>=max(5,0.8*f.tested) && f.nearest<=600;
+f.consistent_sign = abs(mean(sign(peak(keep))))>=0.8;
+f.stable = f.covered && f.consistent_sign && ...
+    nnz(abs(y-f.center)<=limit)>=0.8*f.count;
+end
