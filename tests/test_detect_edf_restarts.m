@@ -25,7 +25,27 @@ verifyEqual(testCase,found{:,:},[1 2 [70 199 100 200]-10.125; ...
     2 3 [260 350 260 350]-10.125])
 end
 
-function testRequiresAdjacentGapInContinuousMode(testCase)
+function testClinicalDropoutBetweenTriggers(testCase)
+% As in sas_026, a simultaneous 15.25 s outage need not coincide with a
+% dropped pulse. The paired trigger clock and its sampling grid stay intact.
+args = fixture([70 85.25]);
+args{1}(2,:) = [];
+args{2}.DC_trace(1+[65 90]*128) = 50;
+found = detect_edf_restarts(args{:});
+verifyEqual(testCase,found{:,:},[1 1 [70 85.25 70 85.25]-10.125])
+end
+
+function testMixedRestartsIncludingOneAcrossScanBlocks(testCase)
+args = fixture([12 23;75 205;212 225;294 305;350 363]);
+found = detect_edf_restarts(args{:});
+verifyEqual(testCase,found{:,:},[1 1 [12 23 12 23]-10.125; ...
+    1 2 [75 205 100 200]-10.125; ...
+    2 2 [212 225 212 225]-10.125; ...
+    2 2 [294 305 294 305]-10.125; ...
+    2 2 [350 363 350 363]-10.125])
+end
+
+function testRequiresMatchedSupportInContinuousMode(testCase)
 args = fixture([70 199]);
 args{6} = "leading";
 empty = detect_edf_restarts(args{:});
@@ -42,12 +62,17 @@ function testExactCoverageDurationAndEdgeLimits(testCase)
 args = fixture([120 200]);
 verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
 args = fixture([120.125 200]);
+verifyWarning(testCase,@()detect_edf_restarts(args{:}),'detect_edf_restarts:AmbiguousGap')
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
-args = fixture([140 200]);
-args{1}.edf_end_sample(1) = 1+140*128;
+args = fixture([190 200]);
+args{1}.edf_end_sample(1) = 1+190*128;
 verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
-% The shared interval, not the individual flatline durations, must reach 60 s.
-args{5}{1}(140*256+1) = 9;
+% Every channel has to contribute a full 10 seconds of shared flatline.
+args{5}{1}(190*256+1) = 9;
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+args = fixture([230 240]);
+verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
+args{5}{end}(230*512+1) = 9;
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 args = fixture([90 210]);
 args{5}{end}(90*512+(1:512)) = 1:512;
@@ -57,8 +82,16 @@ args{5}{end}(91*512+1) = 99;
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
+function testAmbiguousAcrossMultipleSegments(testCase)
+args = fixture([80 320]);
+args{1}.edf_end_sample(2) = 1+245*128;
+args{1}(3,:) = {1+300*128,1+390*128};
+verifyWarning(testCase,@()detect_edf_restarts(args{:}),'detect_edf_restarts:AmbiguousGap')
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+end
+
 function testNoUnrelatedShortOrPartialLoss(testCase)
-for limits = [12 80;105 125;0 200;90 400;230 350]'
+for limits = [0 10;8 70;105 125;0 200;90 400;230 239.875;368 398]'
     args = fixture(limits.');
     verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
