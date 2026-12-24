@@ -112,6 +112,31 @@ layout = findall(h,'Type','tiledlayout');
 verifyTrue(testCase,any(contains(string(layout.Title.String),failure.message)))
 end
 
+function testClinicalGapBreaksCoverageWithinOneTriggerSegment(testCase)
+[windows,timing,segments] = example_data();
+windows.segment(:) = 1;
+segments = segments(1,:);
+segments.edf_duration_sec = 7200;
+segments.last_pair_sec = 7200;
+timing.restarts = table(1,1,4200,4215.25,4200,4215.25,.974,'VariableNames', ...
+    {'before_segment','after_segment','flat_start_sec','flat_end_sec', ...
+    'gap_start_sec','gap_end_sec','shift_sec'});
+h = plot_recording_physiology(windows,timing,segments,windows,[]);
+testCase.addTeardown(@delete,h)
+fit = findall(h,'DisplayName','Recording-wide fit');
+verifyEqual(testCase,fit.XData,[0 4200 NaN 4215.25 7200]/3600)
+verifyEmpty(testCase,findall(h,'Tag','segment_boundary'))
+coverage = findall(h,'Tag','recording_coverage');
+strips = findall(coverage,'Tag','segment_strip');
+verifyNumElements(testCase,strips,2)
+left = arrayfun(@(p)min(p.XData),strips);
+right = arrayfun(@(p)max(p.XData),strips);
+verifyEqual(testCase,sortrows([left(:) right(:)]),[0 4200;4215.25 7200]/3600)
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'Within segment 1')))
+verifyTrue(testCase,any(contains(string(layout.Title.String),'15.25 s')))
+end
+
 function [windows,timing,segments] = example_data()
 segments = table([0;2250;3600],[1800;450;3600],[1800;450;3600], ...
     'VariableNames',{'start_sec','edf_duration_sec','last_pair_sec'});

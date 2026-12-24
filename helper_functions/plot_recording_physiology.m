@@ -29,11 +29,7 @@ if has_fit
 end
 if has_restarts
     r = timing.restarts;
-    changes = compose("Segment %d   %+.2f ms",r.after_segment,1000*r.shift_sec);
-    if numel(changes)>3
-        changes = [changes(1:3); compose("%d more",numel(changes)-3)];
-    end
-    heading = [heading; "Teal dashes bound EDF flatlines   |   Offset shifts   |   " + strjoin(changes,'   |   ')];
+    heading = [heading; edf_restart_heading(r)];
 end
 if ~isempty(failure)
     reason = regexprep(failure.message,'\s+',' ');
@@ -123,17 +119,25 @@ else
     legend(delay,'Location','northoutside','Orientation','horizontal','Box','off','AutoUpdate','off')
 end
 
-% Segment strips preserve actual EDF gaps, even where no measurements exist.
+% Split the strip at clinical outages without inventing trigger boundaries.
+% Label each trigger segment once, on its longest uninterrupted stretch.
 for s = 1:height(segments)
     color = ink;
     if ~supported(s)
         color = amber;
     end
-    x = [start(s) stop(s)]/unit;
-    patch(coverage,x([1 2 2 1]),[-0.34 -0.34 0.34 0.34],color, ...
-        'EdgeColor','none','Tag','segment_strip')
-    if segments.edf_duration_sec(s) > 0.02*stop(end)
-        text(coverage,mean(x),0,num2str(s),'Color','w','HorizontalAlignment','center')
+    spans = [start(s) stop(s)];
+    if has_restarts
+        [~,spans] = fit_times(timing,spans);
+    end
+    [width,longest] = max(diff(spans,1,2));
+    for j = 1:size(spans,1)
+        x = spans(j,:)/unit;
+        patch(coverage,x([1 2 2 1]),[-0.34 -0.34 0.34 0.34],color, ...
+            'EdgeColor','none','Tag','segment_strip')
+        if j==longest && width > 0.02*stop(end)
+            text(coverage,mean(x),0,num2str(s),'Color','w','HorizontalAlignment','center')
+        end
     end
 end
 note = "Amber segments have no accepted windows";
@@ -180,21 +184,4 @@ end
 set(panels,'FontSize',11,'Box','off')
 linkaxes(panels,'x')
 xlim(delay,[0 stop(end)/unit])
-end
-
-function t = fit_times(timing,interval)
-% Keep observed slope changes, but never draw a ramp through a restart.
-% The flatline and the gap between matched triggers need not coincide.
-if ~isfield(timing,'restarts') || isempty(timing.restarts)
-    t = physiology_knots(timing,interval);
-    return
-end
-r = timing.restarts;
-left = max(interval(1),[interval(1); r.gap_end_sec]);
-right = min(interval(2),[r.gap_start_sec; interval(2)]);
-t = [];
-for i = find(left<right)'
-    if ~isempty(t), t(end+1) = NaN; end %#ok<AGROW>
-    t = [t physiology_knots(timing,[left(i) right(i)])]; %#ok<AGROW>
-end
 end

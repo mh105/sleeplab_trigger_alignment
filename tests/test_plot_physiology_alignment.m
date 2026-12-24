@@ -46,6 +46,34 @@ xlim(trigger, [0.1 1])
 verifyEqual(testCase, residual.XLim, [0.1 1])
 end
 
+function testRestartWithinSecondSegmentUsesLocalTimes(testCase)
+timing = struct('reference',"ECG",'offset_sec',-.30,'drift_sec_per_sec',0);
+timing.restarts = table([1;2],[2;2],[5390;10800],[7195;10815.25], ...
+    [5400;10800],[7200;10815.25],[-.05;.982],'VariableNames', ...
+    {'before_segment','after_segment','flat_start_sec','flat_end_sec', ...
+     'gap_start_sec','gap_end_sec','shift_sec'});
+clock.start_sec = [0;7200];
+local = segment_physiology_timing(timing,clock,[0 5400;0 7200]);
+triggers = table([0;3595;3625;7200],[.001;0;-.002;0], ...
+    'VariableNames',{'time_sec','residual_sec'});
+windows = example_windows();
+windows.delay_sec(windows.pair=="ECG") = [-.349;.630];
+h = plot_physiology_alignment(windows,local(2),7200,2,triggers);
+testCase.addTeardown(@delete,h)
+fit = findall(h,'DisplayName','Selected fit');
+verifyEqual(testCase,fit.XData,[0 3600 NaN 3615.25 7200]/3600)
+verifyEqual(testCase,fit.YData,[-350 -350 NaN 632 632],'AbsTol',1e-9)
+ax = findall(h,'Tag','physiology_residual');
+ecg = findall(ax,'DisplayName','ECG II');
+verifyEqual(testCase,ecg.YData,[1 -2],'AbsTol',1e-9)
+for ax = findall(h,'Type','axes')'
+    edges = findall(ax,'Tag','edf_flatline_limit');
+    verifyEqual(testCase,sort([edges.Value]),[3600 3615.25]/3600)
+end
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'+982.00 ms')))
+end
+
 function testShowOnlyFittedPortionAlongsideCompleteTriggerResiduals(testCase)
 timing = struct('reference',"ECG",'offset_sec',-0.30,'drift_sec_per_sec',0.036/7200);
 triggers = table([0;900;7200],[-0.005;0.002;0.003], ...

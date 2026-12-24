@@ -9,8 +9,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Apply one physiological correction (including locally verified rate
 % changes when present) over elapsed EDF time, preserving
 % the separate trigger clocks and sample bounds across amplifier breaks.
-% A common clinical flatline spanning a trigger gap can qualify for an
-% independently verified change in offset while keeping the shared drift.
+% A synchronized clinical flatline can qualify for a verified offset
+% change even inside a continuous trigger segment. Keep the shared drift.
 % Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
@@ -88,7 +88,7 @@ progress_step_count = numel(progress_steps);
 mark_step_done = @(step_i) fprintf('  [%s%s] %2d/%d  [done] %s\n', repmat('=', 1, step_i), repmat('-', 1, progress_step_count - step_i), step_i, progress_step_count, progress_steps{step_i});
 
 fprintf('\nAlignment checklist\n')
-fprintf('Physiology: recording-wide offset and drift with automatic local rate checks.\n')
+fprintf('Physiology: shared drift with clinical restart and local rate checks.\n')
 fprintf('Usable range: %s\n',range_mode)
 fprintf('  [%s] %2d/%d  [ ] Ready\n', repmat('-', 1, progress_step_count), 0, progress_step_count)
 
@@ -199,6 +199,16 @@ measurements = cell(n_segments,1);
 report_base = cell(n_segments,1);
 polarities = zeros(n_segments,1);
 recording_base = fullfile(clinical_directory,[subject_code '_physiology_' execution_datetime]);
+restarts = detect_edf_restarts(matched_segments,edf_input,header_all, ...
+    signalHeader_all,signalCell_all,trigger_mode);
+if ~isempty(restarts)
+    origin = (matched_segments.edf_start_sample(1)-1)/trigger_Fs;
+    edf_input.clinical_outages_sec = origin+[restarts.flat_start_sec restarts.flat_end_sec];
+    fprintf('\n*** Found %d shared clinical EDF flatline(s). Checking offset changes. ***\n', ...
+        height(restarts))
+    disp(restarts,false)
+    writetable(restarts,[recording_base '_restart_candidates.csv'])
+end
 for s = 1:n_segments
     segment = matched_segments(s,:);
     usable_sec = usable_intervals(s,:);
@@ -228,27 +238,23 @@ end
 
 % 4.5) One additional physiological correction across elapsed EDF time.
 [pooled,clock] = recording_physiology_windows(measurements,matched_segments,trigger_Fs,usable_intervals);
-clock.restarts = detect_edf_restarts(matched_segments,edf_input,header_all, ...
-    signalHeader_all,signalCell_all,trigger_mode);
-if ~isempty(clock.restarts)
-    fprintf('\n*** Possible EDF restart at %d matched gap(s). Checking offset changes. ***\n', ...
-        height(clock.restarts))
-    disp(clock.restarts,false)
-    writetable(clock.restarts,[recording_base '_restart_candidates.csv'])
-end
+clock.restarts = restarts;
 range_report.start_sec = clock.start_sec;
 writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
 regions = table();
 failure = [];
-candidates = detect_drift_zones(pooled,polarities);
+candidates = detect_drift_zones(pooled,polarities,restarts);
 probes = {};
 while ~isempty(candidates)
     % Probe all modalities together for one signed change. Candidate times
     % are pooled, but signal extraction is always local to a true segment.
     s = candidates.segment(1);
+    % Do not merge candidate groups or remeasure across a clinical outage.
+    limits = clinical_interval(usable_intervals(s,:),clock,s,candidates.center_sec(1));
     same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
-        sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1));
+        sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1)) & ...
+        candidates.center_sec<=clock.start_sec(s)+limits(2);
     group = candidates(same,:);
     candidates(same,:) = [];
     [~,best] = max(abs(group.contrast_sec));
@@ -256,9 +262,10 @@ while ~isempty(candidates)
     candidate.center_sec = candidate.center_sec-clock.start_sec(s);
     fprintf('  Refining %s contrast %+.2f ms near EDF %.2f min in segment %d.\n', ...
         candidate.pair,1000*candidate.contrast_sec,group.center_sec(best)/60,s)
-    probe = refine_drift_zone(candidate,usable_intervals(s,:),polarities(s), ...
+    probe = refine_drift_zone(candidate,limits,polarities(s), ...
         matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
         signalCell_all,channel_overrides);
+    probe.clinical_interval_sec = limits;
     % If this group needs the common-clock fallback, check every proposing
     % signal at its own center, including proposals merged during refinement.
     group.center_sec = group.center_sec-clock.start_sec(s);
@@ -315,9 +322,15 @@ if ~isempty(recording_fit)
     if isfield(recording_fit,'restarts')
         r = recording_fit.restarts;
         for j = 1:height(r)
-            fprintf(['  EDF restart before segment %d, shared flatline %.2f to %.2f min. ' ...
-                'Additional offset %+.2f ms pending delivery checks.\n'], ...
-                r.after_segment(j),r.flat_start_sec(j)/60,r.flat_end_sec(j)/60,1000*r.shift_sec(j))
+            if r.before_segment(j)==r.after_segment(j)
+                fprintf('  Clinical outage inside trigger segment %d. Padding %.3f s. ', ...
+                    r.after_segment(j),r.flat_end_sec(j)-r.flat_start_sec(j))
+            else
+                fprintf('  Clinical outage between trigger segments %d and %d. ', ...
+                    r.before_segment(j),r.after_segment(j))
+            end
+            fprintf('EDF +%.3f to %.3f s. Offset change %+.2f ms pending delivery checks.\n', ...
+                r.flat_start_sec(j),r.flat_end_sec(j),1000*r.shift_sec(j))
         end
     end
     correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
@@ -520,7 +533,8 @@ mark_step_done(6);
 
 %% Concatenate matched segments with zero padding to the same length as the entire EDF length
 [aligned_eeg_data,matched_edf_sample_mask] = concatenate_eeg_segments( ...
-    resampled_eeg_segment_data,matched_segments,edf_input,aligned_eeg_channel_names,valid_ranges);
+    resampled_eeg_segment_data,matched_segments,edf_input,aligned_eeg_channel_names,valid_ranges, ...
+    restarts);
 [usable_edf_sample_mask,sample_bounds] = usable_edf_mask( ...
     matched_edf_sample_mask,matched_segments,edf_input,usable_intervals);
 range_report.first_usable_edf_sample = sample_bounds(:,1);
@@ -558,4 +572,20 @@ if nargout == 0
     figure_cleanup = {};
 end
 
+end
+
+function limits = clinical_interval(limits,clock,s,center)
+% CENTER uses the recording clock. The returned limits are segment-local.
+start = clock.start_sec(s);
+for j = 1:height(clock.restarts)
+    r = clock.restarts(j,:);
+    if center>=r.flat_end_sec
+        limits(1) = max(limits(1),r.flat_end_sec-start);
+    elseif center<r.flat_start_sec
+        limits(2) = min(limits(2),r.flat_start_sec-start);
+    else
+        error('align_recordings:InvalidDriftCandidate', ...
+            'A drift candidate at %.3f s lies inside a clinical outage.',center)
+    end
+end
 end

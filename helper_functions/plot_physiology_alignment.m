@@ -28,6 +28,7 @@ else
 end
 span = [0 duration_sec] / unit;
 has_fit = ~isempty(timing);
+has_restarts = has_fit && isfield(timing,'restarts') && ~isempty(timing.restarts);
 has_triggers = nargin >= 5 && ~isempty(trigger_residuals);
 has_checks = nargin >= 7 && ~isempty(checks);
 leading = has_triggers && trigger_residuals.time_sec(end) < duration_sec-1;
@@ -63,6 +64,10 @@ if leading
 end
 if restricted
     summary = [summary sprintf('   |   QC %.1f to %.1f min',usable_sec/60)];
+end
+if has_restarts
+    r = timing.restarts;
+    summary = [string(summary); edf_restart_heading(r)];
 end
 title(layout, summary, 'FontSize', 16, 'Color', ink)
 
@@ -124,7 +129,7 @@ for p = 1:3
     counts(p) = sprintf('%s   %d/%d', names(p), nnz(good), height(rows));
 end
 if has_fit
-    knots = physiology_knots(timing,usable_sec);
+    knots = fit_times(timing,usable_sec);
     plot(delay, knots/unit, 1000*physiology_delay(timing,knots), '--', 'Color', ink, ...
         'LineWidth', 1.8, 'DisplayName', 'Selected fit')
 end
@@ -150,6 +155,12 @@ if has_fit
 end
 set(panels, 'YGrid', 'on', 'XTickLabel', [])
 panels = [panels coverage];
+if has_restarts
+    for ax = panels
+        xline(ax,[r.flat_start_sec; r.flat_end_sec]/unit,'--','Color',[0.01 0.47 0.47], ...
+            'LineWidth',1.6,'Tag','edf_flatline_limit','HandleVisibility','off')
+    end
+end
 if leading
     for ax = panels
         xline(ax,trigger_residuals.time_sec(end)/unit,'--','Color',ink, ...

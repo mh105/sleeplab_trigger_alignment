@@ -31,7 +31,7 @@ continuous segment to estimate its clock offset and rate.
 
 One recording-wide clock aligns HD-EEG to the original clinical waveforms.
 It uses a shared drift and an initial offset. A simultaneous clinical EDF
-flatline spanning a trigger gap can qualify for a verified offset change.
+flatline can qualify for a verified offset change even if no trigger is lost.
 EOG or ECG can also establish temporary increases or
 decreases in drift. Each change requires fine local evidence and a check
 on the resampled signals. The public arguments stay the same.
@@ -710,27 +710,40 @@ same EDF coordinates. No interpolation or filtering crosses an HD break.
 #### Recognize a possible clinical EDF restart
 
 In continuous mode, [detect_edf_restarts](helper_functions/detect_edf_restarts.m)
-checks gaps between adjacent matched trigger segments. An amplifier event,
+scans the original clinical recording before physiological measurement.
+It looks for shared outages with matched data on both sides, including
+outages that begin and end between consecutive pulses. An amplifier event,
 loss of a few leads or a timing difference alone cannot introduce a new offset.
 The following conservative thresholds are provisional.
 
 1. All 13 original clinical channels must be exactly constant together
-   for at least 60 seconds, covering at least 80% of the gap. These are
+   for at least 10 seconds. These are
    Fp1/2, F3/4, C3/4, O1/2, M1/2, E1/2 and ECG II. Each channel may have
    its own constant value. Onset and recovery must each agree within one
    second across channels. Each lead must vary and have finite samples in
-   the second immediately before and after its flatline.
+   the second immediately before and after its flatline. If the outage
+   overlaps a trigger gap, it must cover at least 80% of the gap between
+   two adjacent segments. Ambiguous overlaps produce a warning and cannot
+   authorize an offset change. No trigger gap is required within a segment.
+   Omit measurement windows whose inputs or filter padding overlap the
+   outage. Search for temporary rate changes separately on each side.
 2. A qualifying gap splits the intercept of the recording model. The
    shared slope uses only pairs of bin medians from the same uninterrupted
    EDF interval. Split a bin crossing a restart for estimation and withhold
-   the whole bin together for validation. Each EDF interval needs at least
-   ten accepted windows across at least three bins with two or more windows
-   each. Refit the slope and every offset in each fold. The 10 ms stability
+   the whole bin together for validation. Divide each uninterrupted EDF
+   interval into three equal time spans, excluding the outage and any
+   overlapping trigger gap. Require ten accepted windows per interval,
+   with at least two in each third. Withhold each third in turn and require
+   its 95th-percentile absolute error to stay within 15 ms. Each interval
+   also needs two populated whole-night bins so that withholding one bin
+   still leaves evidence for its offset. The existing whole-night checks
+   continue to apply. Refit the slope and offsets in each fold. The 10 ms stability
    limit includes every shift, and the 15 ms agreement limit applies to
    shifts across eligible pairs. Refit without shifts of 15 ms or less.
 3. [Verify both sides](helper_functions/verify_edf_restarts.m) of each
-   candidate, including zero shifts. Use the adjacent segments within
-   30 minutes of the outer edges of the flatline and trigger gap. Require
+   candidate, including zero shifts. Use only the neighboring uninterrupted
+   observations within 30 minutes of the outer edges of the flatline and
+   any trigger gap. Require
    at least five reference windows on each side, one within ten minutes
    on each side and at least 90% polarity agreement on each side.
    Require an absolute residual 95th percentile, absolute median and
@@ -742,10 +755,14 @@ The following conservative thresholds are provisional.
    failed checks stop export. The standard recording and regional checks
    remain in force.
 
-The shift applies once at the first matched pulse after the gap and
-persists in later segments. The trigger fits, sample bounds and padding
-stay unchanged. The fit makes no estimate of when inside the outage the
-offset changed. Leading mode has no such correction.
+Within a continuous trigger segment, keep the original trigger fit,
+zero-pad the HD contribution from the first flat sample up to but excluding
+the first recovered sample, and apply the shift from recovery onward.
+The flatline is masked even when the verified shift is zero. Across an
+existing trigger gap, keep the trigger-defined padding and apply the shift
+at the first paired pulse of the following segment. Both cases retain the
+new offset in later segments. The fit makes no estimate of when inside
+the outage the offset changed. Leading mode has no such correction.
 
 #### Detect and refine temporary rate changes
 
@@ -973,8 +990,12 @@ remeasured signal. The diagnostic time axis starts at the segment's first
 matched pulse. `recording_fit.zones` uses recording-wide EDF time.
 
 For a potential EDF restart, `_restart_candidates.csv` records the shared
-flatline and matched gap separately in seconds since the first paired EDF
-pulse. When the model reaches local verification, `_restarts.csv` and
+flatline and timing gap in seconds since the first paired EDF pulse. Equal
+`before_segment` and `after_segment` identify a clinical outage inside one
+trigger segment. In this case the gap times are the flatline edges. The MAT
+file stores `recording_fit.local_holdout_p95_sec` for modeled shifts, with
+one row per signal pair and one column per chronological local third.
+When the model reaches local verification, `_restarts.csv` and
 `_delivered_restarts.csv` record the signed shift, evidence and residuals
 on both sides before and after resampling, respectively. The recording
 plot marks flatline edges in teal and breaks the fitted line at the gap.
@@ -1100,7 +1121,11 @@ effective_hd_Fs = trigger_hd_rate * (1 + local_delay_slope)
 Outside a zone the local delay slope is `b`. Within a zone it is
 `b + delta_j/(end_j - start_j)`. The sample mapping must increase
 strictly. A single filter design covers the slowest and fastest rates
-in the segment. Only sample positions vary. This map applies to all HD rows. Clinical
+in the segment. A clinical outage leaves the HD filter continuous when
+its trigger clock is continuous. The resampler skips all output indices
+inside the outage and excludes the apparent rate across the step from
+filter design. The Step 6 QA plots use the longest uninterrupted supported
+span. This map applies to all HD rows. Clinical
 channels and trigger samples retain their EDF time coordinates.
 The helper asserts the target span is integral and verifies the output
 length for every segment. For direct helper calls with legacy segment
@@ -1200,7 +1225,9 @@ and its converted EDF bounds. It derives the total scalp sample count from the
 length of `edf_input.DC_trace` and the trigger-to-scalp sampling-rate ratio,
 then preallocates zeros so unmatched or unsafe regions are explicit in every
 aligned channel, including `VEOGL`. Its second output is a logical vector
-marking the supported portion of each placement range.
+marking the supported portion of each placement range. Internal clinical
+outages have false mask values, excluding padding from lead selection and
+the voltage exceedance report.
 [`usable_edf_mask.m`](helper_functions/usable_edf_mask.m) intersects that
 mask with the selected interval of each segment. A range containing no
 supported samples stops the run.
