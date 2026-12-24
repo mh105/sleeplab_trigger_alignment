@@ -9,6 +9,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Apply one physiological correction (including locally verified rate
 % changes when present) over elapsed EDF time, preserving
 % the separate trigger clocks and sample bounds across amplifier breaks.
+% A common clinical flatline spanning a trigger gap can qualify for an
+% independently verified change in offset while keeping the shared drift.
 % Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
@@ -226,6 +228,14 @@ end
 
 % 4.5) One additional physiological correction across elapsed EDF time.
 [pooled,clock] = recording_physiology_windows(measurements,matched_segments,trigger_Fs,usable_intervals);
+clock.restarts = detect_edf_restarts(matched_segments,edf_input,header_all, ...
+    signalHeader_all,signalCell_all,trigger_mode);
+if ~isempty(clock.restarts)
+    fprintf('\n*** Possible EDF restart at %d matched gap(s). Checking offset changes. ***\n', ...
+        height(clock.restarts))
+    disp(clock.restarts,false)
+    writetable(clock.restarts,[recording_base '_restart_candidates.csv'])
+end
 range_report.start_sec = clock.start_sec;
 writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
@@ -291,7 +301,10 @@ while ~isempty(candidates)
     end
 end
 try
-    [recording_fit,probes,failure] = fit_recording_drift(pooled,clock,probes,trigger_mode);
+    [recording_fit,probes,failure,restart_checks] = fit_recording_drift(pooled,clock,probes,trigger_mode);
+    if ~isempty(restart_checks)
+        writetable(restart_checks,[recording_base '_restarts.csv'])
+    end
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:')
         rethrow(exception)
@@ -299,6 +312,14 @@ catch exception
     failure = exception;
 end
 if ~isempty(recording_fit)
+    if isfield(recording_fit,'restarts')
+        r = recording_fit.restarts;
+        for j = 1:height(r)
+            fprintf(['  EDF restart before segment %d, shared flatline %.2f to %.2f min. ' ...
+                'Additional offset %+.2f ms pending delivery checks.\n'], ...
+                r.after_segment(j),r.flat_start_sec(j)/60,r.flat_end_sec(j)/60,1000*r.shift_sec(j))
+        end
+    end
     correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
     [regions,failure] = physiology_region_checks(pooled,recording_fit,n_segments);
     writetable(regions,[recording_base '_regions.csv'])
@@ -444,6 +465,12 @@ after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usab
 if isempty(failure), failure = zone_failure; end
 [probes,retention_failure] = verify_retained_drift(probes,pooled,recording_fit,confirmed);
 if isempty(failure), failure = retention_failure; end
+[delivered_restarts,restart_failure] = verify_edf_restarts(pooled,recording_fit,confirmed);
+if ~isempty(delivered_restarts)
+    disp(delivered_restarts,false)
+    writetable(delivered_restarts,[recording_base '_delivered_restarts.csv'])
+end
+if isempty(failure), failure = restart_failure; end
 [delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
 if isempty(failure)
     failure = regional_failure;
@@ -482,7 +509,7 @@ for s = 1:n_segments
     save([report_base{s} '.mat'],'segment_delivery','physiology_status','-append')
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'delivery','delivered_regions','failure','probes','-append')
+save([recording_base '.mat'],'delivery','delivered_regions','delivered_restarts','failure','probes','-append')
 h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure);
 figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
     subject_code,4,'5_recording_physiology');

@@ -75,6 +75,43 @@ last = findall(delay,'Tag','last_pair');
 verifyEqual(testCase,last.Value,16)
 end
 
+function testRestartBreaksFitAtTriggerGapAndMarksActualFlatline(testCase)
+[windows,timing,segments] = example_data();
+timing.restarts = table([1;2],[2;3],[1710;2640],[2230;3580],[1800;2700], ...
+    [2250;3600],[-.055;.025],'VariableNames',{'before_segment','after_segment', ...
+    'flat_start_sec','flat_end_sec','gap_start_sec','gap_end_sec','shift_sec'});
+timing.zones = [450 720 .010];
+h = plot_recording_physiology(windows,timing,segments,windows,[]);
+testCase.addTeardown(@delete,h)
+fit = findall(h,'Type','line','DisplayName','Recording-wide fit');
+verifyEqual(testCase,fit.XData,[0 450 720 1800 NaN 2250 2700 NaN 3600 7200]/3600)
+verifyEqual(testCase,fit.YData,[500 504.5 517.2 528 NaN 477.5 482 NaN 516 552],'AbsTol',1e-9)
+for ax = findall(h,'Type','axes')'
+    limits = findall(ax,'Tag','edf_flatline_limit');
+    verifyEqual(testCase,sort([limits.Value]),[1710 2230 2640 3580]/3600)
+end
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'-55.00 ms')))
+verifyTrue(testCase,any(contains(string(layout.Title.String),'+25.00 ms')))
+end
+
+function testRestartBreaksExtrapolationAndPreservesRejection(testCase)
+[windows,timing,segments] = example_data();
+timing.restarts = table(1,2,1720,2220,1800,2250,-.05,'VariableNames', ...
+    {'before_segment','after_segment','flat_start_sec','flat_end_sec', ...
+    'gap_start_sec','gap_end_sec','shift_sec'});
+timing.usable_sec = [2400 6500];
+failure = MException('example:Unconfirmed','Unconfirmed offset.');
+h = plot_recording_physiology(windows,timing,segments,[],failure);
+testCase.addTeardown(@delete,h)
+projection = findall(h,'DisplayName','Extrapolated outside checks');
+verifyEqual(testCase,projection.XData,[0 1800 NaN 2250 2400 NaN 6500 7200]/3600)
+fit = findall(h,'Type','line','DisplayName','Recording-wide fit');
+verifyEqual(testCase,fit.XData,[2400 6500]/3600)
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),failure.message)))
+end
+
 function [windows,timing,segments] = example_data()
 segments = table([0;2250;3600],[1800;450;3600],[1800;450;3600], ...
     'VariableNames',{'start_sec','edf_duration_sec','last_pair_sec'});

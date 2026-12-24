@@ -29,8 +29,10 @@ distinctive interval pattern. The pipeline compares that pattern between the
 two systems, excludes unsafe gaps, and uses every matched pulse in each
 continuous segment to estimate its clock offset and rate.
 
-One recording-wide offset and ordinary drift align HD-EEG to the original
-clinical waveforms. EOG or ECG can also establish temporary increases or
+One recording-wide clock aligns HD-EEG to the original clinical waveforms.
+It uses a shared drift and an initial offset. A simultaneous clinical EDF
+flatline spanning a trigger gap can qualify for a verified offset change.
+EOG or ECG can also establish temporary increases or
 decreases in drift. Each change requires fine local evidence and a check
 on the resampled signals. The public arguments stay the same.
 Each segment keeps its own trigger clock, even when amplifier restarts split
@@ -696,7 +698,8 @@ is the first matched EDF pulse. For segment `i`,
 
 ```text
 T_i      = (edf_start_sample_i - edf_start_sample_1) / trigger_Fs
-delay(T) = A + B*T + sum(delta_j * clip((T - start_j)/(end_j - start_j), 0, 1))
+delay(T) = A + B*T + sum(shift_k for each restart with gap_end_k <= T)
+                   + sum(delta_j * clip((T - start_j)/(end_j - start_j), 0, 1))
 ```
 
 Elapsed time includes true gaps. The ten equal time bins span the first
@@ -704,9 +707,49 @@ usable start through the last usable end. Gaps remain empty and each segment
 contributes only windows within its own limits. All eligible pairs use the
 same EDF coordinates. No interpolation or filtering crosses an HD break.
 
+#### Recognize a possible clinical EDF restart
+
+In continuous mode, [detect_edf_restarts](helper_functions/detect_edf_restarts.m)
+checks gaps between adjacent matched trigger segments. An amplifier event,
+loss of a few leads or a timing difference alone cannot introduce a new offset.
+The following conservative thresholds are provisional.
+
+1. All 13 original clinical channels must be exactly constant together
+   for at least 60 seconds, covering at least 80% of the gap. These are
+   Fp1/2, F3/4, C3/4, O1/2, M1/2, E1/2 and ECG II. Each channel may have
+   its own constant value. Onset and recovery must each agree within one
+   second across channels. Each lead must vary and have finite samples in
+   the second immediately before and after its flatline.
+2. A qualifying gap splits the intercept of the recording model. The
+   shared slope uses only pairs of bin medians from the same uninterrupted
+   EDF interval. Split a bin crossing a restart for estimation and withhold
+   the whole bin together for validation. Each EDF interval needs at least
+   ten accepted windows across at least three bins with two or more windows
+   each. Refit the slope and every offset in each fold. The 10 ms stability
+   limit includes every shift, and the 15 ms agreement limit applies to
+   shifts across eligible pairs. Refit without shifts of 15 ms or less.
+3. [Verify both sides](helper_functions/verify_edf_restarts.m) of each
+   candidate, including zero shifts. Use the adjacent segments within
+   30 minutes of the outer edges of the flatline and trigger gap. Require
+   at least five reference windows on each side, one within ten minutes
+   on each side and at least 90% polarity agreement on each side.
+   Require an absolute residual 95th percentile, absolute median and
+   difference between side medians of at most 15 ms. A conflicting change
+   from another locally stable comparison stops export.
+4. Repeat the local checks on the resampled signals. At least 80% of
+   originally accepted reference windows on each side must still match
+   at the same centers with the original polarity. Missing evidence or
+   failed checks stop export. The standard recording and regional checks
+   remain in force.
+
+The shift applies once at the first matched pulse after the gap and
+persists in later segments. The trigger fits, sample bounds and padding
+stay unchanged. The fit makes no estimate of when inside the outage the
+offset changed. Leading mode has no such correction.
+
 #### Detect and refine temporary rate changes
 
-The sum is empty for ordinary recordings. Each row of `recording_fit.zones`
+Both sums are empty for ordinary recordings. Each row of `recording_fit.zones`
 contains a start, end and signed extra delay in seconds. Its contribution
 increases or decreases linearly between the two times and persists through
 later segments. The ordinary slope resumes at the end. These boundaries
@@ -839,8 +882,9 @@ usable recording.
    10 ms in total change. Prefer E1 − M2, then ECG, then bipolar EOG.
    Only one reference determines the correction.
 4. A neighboring heartbeat can give a strong ECG correlation peak. If the
-   absolute fitted ECG delay exceeds **1,000 ms** at a zone boundary or
-   either usable endpoint, require an agreeing E1 − M2 or E1 − E2 fit that passed the
+   absolute fitted ECG delay exceeds **1,000 ms** at a zone boundary, on
+   either side of a restart or at either usable endpoint, require an agreeing
+   E1 − M2 or E1 − E2 fit that passed the
    checks above. Individual EOG windows alone are insufficient. Without
    corroboration, Step 4 records `fit_physiology_alignment:ECGOnlyReviewRequired`,
    saves the diagnostic evidence and stops before export for human review.
@@ -927,6 +971,13 @@ triple from the same eligible measurements if a window fails confirmation.
 `step6_drift_zoneNN_delivery.png` compares an applied correction with the
 remeasured signal. The diagnostic time axis starts at the segment's first
 matched pulse. `recording_fit.zones` uses recording-wide EDF time.
+
+For a potential EDF restart, `_restart_candidates.csv` records the shared
+flatline and matched gap separately in seconds since the first paired EDF
+pulse. When the model reaches local verification, `_restarts.csv` and
+`_delivered_restarts.csv` record the signed shift, evidence and residuals
+on both sides before and after resampling, respectively. The recording
+plot marks flatline edges in teal and breaks the fitted line at the gap.
 
 The range report records the segment start on the EDF clock, accepted
 and confirmed reference counts and the local `physiology_status`. A
@@ -1033,7 +1084,10 @@ The `+1` includes both anchor positions. Let `t = k / edf_Fs` be the
 clinical time of zero-based output index `k` within the segment. Step 4.5
 estimates the **additional** HD delay after trigger alignment.
 [segment_physiology_timing](helper_functions/segment_physiology_timing.m)
-expresses the common fit in local time, with `a = A + B*T_i` and `b = B`.
+expresses the common fit in local time. The local intercept is
+`a = A + B*T_i` plus all restart shifts through the start of segment
+`i`. The ordinary slope is `b = B`. Temporary rate changes remain
+separate, with boundaries expressed relative to the segment start.
 Step 6 uses the same inverse trigger clock as Step 4.4 to compute the
 zero-based source position.
 
@@ -1398,7 +1452,8 @@ construction, automatic leading alignment, local physiological timing jumps,
 marker-based attribution, all-trigger fitting and linear-drift validation, per-channel
 screening, signed EOG and ECG delays, composition of both clock adjustments,
 physiology fallback and rejection, sparse segment and time-bin errors,
-EDF elapsed time across interruptions, exact EDF-grid resampling, filter
+EDF elapsed time across interruptions, shared clinical flatlines, cumulative
+offset changes, local evidence around restarts, exact EDF-grid resampling, filter
 response, zero padding and matched-sample masks, faulty-clinical detection,
 both channel-substitution pathways, terminal failure and recovery, usable
 sample masks, the 5% rejection threshold, QA plots,

@@ -19,12 +19,21 @@ if stop(end) < 3600
 end
 has_fit = ~isempty(timing);
 has_delivery = ~isempty(after);
+has_restarts = has_fit && isfield(timing,'restarts') && ~isempty(timing.restarts);
 h = figure('Color','w','Name','Recording-wide physiological timing');
 layout = tiledlayout(h,2+has_fit+has_delivery,1,'TileSpacing','compact','Padding','compact');
 heading = "Recording-wide physiological timing";
 if has_fit
     heading = heading + sprintf('   |   %s   |   First trigger %+.2f ms   |   Drift %+.3f ppm', ...
         names(pairs == timing.reference),1000*timing.offset_sec,1e6*timing.drift_sec_per_sec);
+end
+if has_restarts
+    r = timing.restarts;
+    changes = compose("Segment %d   %+.2f ms",r.after_segment,1000*r.shift_sec);
+    if numel(changes)>3
+        changes = [changes(1:3); compose("%d more",numel(changes)-3)];
+    end
+    heading = [heading; "Teal dashes bound EDF flatlines   |   Offset shifts   |   " + strjoin(changes,'   |   ')];
 end
 if ~isempty(failure)
     reason = regexprep(failure.message,'\s+',' ');
@@ -98,11 +107,11 @@ for p = 1:numel(pairs)
 end
 if has_fit
     t = timing.usable_sec;
-    knots = physiology_knots(timing,t);
+    knots = fit_times(timing,t);
     plot(delay,knots/unit,1000*physiology_delay(timing,knots), ...
         '-','Color',ink,'LineWidth',1.8,'DisplayName','Recording-wide fit')
     if t(1) > 0 || t(2) < stop(end)
-        outer = [0 t(1) NaN t(2) stop(end)];
+        outer = [fit_times(timing,[0 t(1)]) NaN fit_times(timing,[t(2) stop(end)])];
         plot(delay,outer/unit,1000*physiology_delay(timing,outer), ...
             '--','Color',ink,'LineWidth',1.5,'DisplayName','Extrapolated outside checks')
     end
@@ -157,6 +166,10 @@ for ax = panels
     if ~isempty(cuts)
         xline(ax,cuts/unit,'--','Color',[0.75 0.15 0.06],'LineWidth',1.6,'Tag','usable_limit')
     end
+    if has_restarts
+        xline(ax,[r.flat_start_sec; r.flat_end_sec]/unit,'--','Color',[0.01 0.47 0.47], ...
+            'LineWidth',1.6,'Tag','edf_flatline_limit')
+    end
 end
 if ~isempty(transition)
     title(delay,'Delay after trigger alignment   |   Purple dashes mark the last measured trigger pair')
@@ -167,4 +180,21 @@ end
 set(panels,'FontSize',11,'Box','off')
 linkaxes(panels,'x')
 xlim(delay,[0 stop(end)/unit])
+end
+
+function t = fit_times(timing,interval)
+% Keep observed slope changes, but never draw a ramp through a restart.
+% The flatline and the gap between matched triggers need not coincide.
+if ~isfield(timing,'restarts') || isempty(timing.restarts)
+    t = physiology_knots(timing,interval);
+    return
+end
+r = timing.restarts;
+left = max(interval(1),[interval(1); r.gap_end_sec]);
+right = min(interval(2),[r.gap_start_sec; interval(2)]);
+t = [];
+for i = find(left<right)'
+    if ~isempty(t), t(end+1) = NaN; end %#ok<AGROW>
+    t = [t physiology_knots(timing,[left(i) right(i)])]; %#ok<AGROW>
+end
 end
