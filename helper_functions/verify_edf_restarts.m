@@ -37,8 +37,17 @@ for i = 1:n
     % Exclude both the clinical outage and the unmatched trigger interval.
     left = min(report.flat_start_sec(i),report.gap_start_sec(i));
     right = max(report.flat_end_sec(i),report.gap_end_sec(i));
+    % Several clinical interruptions can share one continuous trigger
+    % segment. Never borrow evidence from beyond the neighboring outage.
+    adjacent = accepted;
+    if i>1
+        adjacent = adjacent & t>=max(report.flat_end_sec(i-1),report.gap_end_sec(i-1));
+    end
+    if i<n
+        adjacent = adjacent & t<min(report.flat_start_sec(i+1),report.gap_start_sec(i+1));
+    end
     for pair = pairs'
-        use = accepted & before.pair==pair;
+        use = adjacent & before.pair==pair;
         a = flank(left-t,use & before.segment==report.before_segment(i), ...
             matched,residual,before.peak_r,limit);
         b = flank(t-right,use & before.segment==report.after_segment(i), ...
@@ -68,8 +77,8 @@ for i = 1:n
     end
     if report.status(i)~="verified" && isempty(failure)
         failure = MException('fit_physiology_alignment:RestartEvidence', ...
-            'EDF restart between segments %d and %d requires review. %s.', ...
-            report.before_segment(i),report.after_segment(i),report.status(i));
+            'Clinical EDF outage at %.3f to %.3f s requires review. %s.', ...
+            report.flat_start_sec(i),report.flat_end_sec(i),report.status(i));
     end
 end
 report = [report array2table(metrics,'VariableNames', ...

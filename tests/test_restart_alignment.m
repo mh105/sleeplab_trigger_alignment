@@ -80,6 +80,74 @@ verifyError(testCase,@()fit_recording_drift(w,c,{},'continuous'), ...
     'fit_physiology_alignment:RestartCoverage')
 end
 
+function testLateRestartWithTwoGlobalBinsAndThreeLocalThirds(testCase)
+[w,c] = late_restart(9600);
+fit = fit_physiology_alignment(w,c.duration_sec,[],c.usable_sec,[],c.restarts);
+verifyEqual(testCase,fit.restarts.shift_sec,.982,'AbsTol',1e-10)
+verifyEqual(testCase,fit.drift_sec_per_sec,7e-6,'AbsTol',1e-12)
+verifyEqual(testCase,fit.populated_bins(1),10)
+verifySize(testCase,fit.local_holdout_p95_sec,[3 6])
+verifyLessThan(testCase,max(fit.local_holdout_p95_sec(1,:)),1e-10)
+verifyTrue(testCase,all(isnan(fit.local_holdout_p95_sec(2:3,:)),'all'))
+% A nonzero usable start changes the global origin, not the local coverage.
+w.time_sec = w.time_sec+300;
+c.restarts{:,3:6} = c.restarts{:,3:6}+300;
+shifted = fit_physiology_alignment(w,c.duration_sec+600,[],c.usable_sec+300,[],c.restarts);
+verifyEqual(testCase,shifted.local_holdout_p95_sec(1,:), ...
+    fit.local_holdout_p95_sec(1,:),'AbsTol',1e-10)
+end
+
+function testOneGlobalBinWouldWithholdTheEntireOffset(testCase)
+[w,c] = late_restart(10920);
+verifyError(testCase,@()fit_physiology_alignment(w,c.duration_sec,[],c.usable_sec,[],c.restarts), ...
+    'fit_physiology_alignment:RestartCoverage')
+end
+
+function testRequireTwoInEveryThirdAndTenOverall(testCase)
+[w,c] = late_restart(9600);
+right = c.restarts.flat_end_sec;
+third = 1+floor(3*(w.time_sec-right)/(c.duration_sec-right));
+for counts = [4 2 4;4 1 5;3 3 3]'
+    sparse = w;
+    for j = 1:3
+        idx = find(third==j);
+        sparse.status(idx(counts(j)+1:end)) = "weak";
+    end
+    run = @()fit_physiology_alignment(sparse,c.duration_sec,[],c.usable_sec,[],c.restarts);
+    if sum(counts)>=10 && all(counts>=2)
+        fit = run();
+        verifyEqual(testCase,fit.restarts.shift_sec,.982,'AbsTol',1e-10)
+    else
+        verifyError(testCase,run,'fit_physiology_alignment:RestartCoverage')
+    end
+end
+end
+
+function testLocalHoldoutCannotHideInPooledP95(testCase)
+[w,c] = late_restart(9600);
+% One corrupted point is below 5% of the entire recording, but exceeds
+% 5% of its local third. Median-based intercepts stay unchanged.
+w.delay_sec(end-1) = w.delay_sec(end-1)+.025;
+verifyError(testCase,@()fit_physiology_alignment(w,c.duration_sec,[],c.usable_sec,[],c.restarts), ...
+    'fit_physiology_alignment:PoorPrediction')
+end
+
+function [w,c] = late_restart(left)
+% One continuous trigger clock, an EDF interruption near the end.
+c.duration_sec = 12000;
+c.usable_sec = [0 c.duration_sec];
+right = left+15.25;
+c.restarts = table(1,1,left,right,left,right,'VariableNames', ...
+    {'before_segment','after_segment','flat_start_sec','flat_end_sec', ...
+     'gap_start_sec','gap_end_sec'});
+t = (30:60:c.duration_sec)';
+t(t+33>left & t-33<right) = [];
+delay = .25+7e-6*t+.982*(t>=right);
+w = table(ones(size(t)),t,t,repmat("EOG_M2",size(t)),ones(size(t)),delay, ...
+    repmat("accepted",size(t)),'VariableNames', ...
+    {'segment','time_sec','local_sec','pair','peak_r','delay_sec','status'});
+end
+
 function testInteriorECGExcursionRequiresCorroboration(testCase)
 [w,c] = fixture([.8;-.8]);
 verifyError(testCase,@()fit_recording_drift(w,c,{},'continuous'), ...

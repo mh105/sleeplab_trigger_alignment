@@ -20,6 +20,10 @@ for k = 1:numel(probes)
         relative = windows.local_sec-c.center_sec;
         use = windows.segment==c.segment & windows.pair==c.pair & ...
             windows.status=="accepted" & relative>=-480 & relative<480;
+        if isfield(p,'clinical_interval_sec')
+            use = use & windows.local_sec>=p.clinical_interval_sec(1) & ...
+                windows.local_sec<p.clinical_interval_sec(2);
+        end
         w = windows(use,:);
         r = w.delay_sec-physiology_delay(fit,w.time_sec);
         if delivery

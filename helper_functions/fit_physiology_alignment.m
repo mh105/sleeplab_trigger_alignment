@@ -12,6 +12,8 @@ function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usa
 % slope just because the available channels change during the night.
 % Rows of pair_models_sec correspond to pair_names. Its columns are delay
 % at usable_sec(1) and total change over the usable interval, in seconds.
+% For modeled restarts, local_holdout_p95_sec has the same row ordering
+% and a column per chronological third of each uninterrupted EDF interval.
 %
 % The following limits are provisional timing tolerances for this pipeline.
 % Stability under block deletion is a diagnostic, not a confidence interval.
@@ -39,6 +41,7 @@ counts = zeros(3,1);
 bin_counts = zeros(3,1);
 pair_status = repmat("insufficient coverage",3,1);
 bin_medians = nan(10,3);
+local_errors = nan(3,3*(height(restarts)+1));
 first_failure = [];
 assert(isscalar(duration_sec) && isfinite(duration_sec) && duration_sec > 0, ...
     'fit_physiology_alignment:InvalidDuration', ...
@@ -77,6 +80,13 @@ if ~isempty(restarts)
         'fit_physiology_alignment:InvalidRestart','Restart gaps must separate observed intervals.')
     knots = unique([knots;a;b]);
     limits.cuts = (b'-usable_sec(1))/usable_duration;
+    % Exclude the union of the clinical outage and any trigger gap.
+    % Define thirds by elapsed time, independent of which leads survived.
+    left = [usable_sec(1);max(b,restarts.flat_end_sec)];
+    right = [min(a,restarts.flat_start_sec);usable_sec(2)];
+    assert(all(left<right),'fit_physiology_alignment:InvalidRestart', ...
+        'Each restart must have a usable EDF interval on both sides.')
+    limits.thirds = (left-usable_sec(1)+(right-left)*[1 2]/3)/usable_duration;
 end
 limits.knots = (knots-usable_sec(1))/usable_duration;
 limits.added = physiology_delay(increments,knots);
@@ -107,7 +117,8 @@ for p = 1:numel(pairs)
         end
         assert(consistency >= 0.8,'fit_physiology_alignment:UnstablePolarity', ...
             '%s has inconsistent %s peak polarity.',label,pairs(p))
-        [model(p,:),cv95(p),bin_medians(:,p)] = validate_fit(t,y,bin,limits,label,pairs(p));
+        [model(p,:),cv95(p),bin_medians(:,p),local_errors(p,:)] = ...
+            validate_fit(t,y,bin,limits,label,pairs(p));
     catch exception
         if ~startsWith(exception.identifier,'fit_physiology_alignment:')
             rethrow(exception)
@@ -174,6 +185,9 @@ if ~isempty(restarts)
     restarts.shift_sec = line(3:end)';
     timing.restarts = restarts;
     timing.pair_restart_shifts_sec = model(:,3:end);
+    timing.local_holdout_p95_sec = local_errors;
+    fprintf('  %s worst held-out local third p95 %.2f ms across %d EDF intervals.\n', ...
+        timing.reference,1000*max(local_errors(primary,:)),height(restarts)+1)
 end
 % A whole-segment holdout provides an independent diagnostic where the
 % remaining reference windows can still support a recording-wide fit.
@@ -213,20 +227,27 @@ covered = numel(t) >= limits.min_windows && numel(populated) >= limits.min_bins 
     populated(1) == 1 && populated(end) == 10 && max(diff([0;sort(t);1])) <= limits.max_gap;
 end
 
-function [line,p95,medians] = validate_fit(t,y,bin,limits,label,pair)
+function [line,p95,medians,local_p95] = validate_fit(t,y,bin,limits,label,pair)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
 % Split a bin straddling an EDF restart, but hold out the entire bin
 % together. An ordinary HD disconnect never creates a new intercept.
 era = 1+sum(t>=limits.cuts,2);
 [cells,~,group] = unique([bin era],'rows');
+n = numel(limits.cuts)+1;
+local_p95 = nan(1,3*n);
 if ~isempty(limits.cuts)
-    n = numel(limits.cuts)+1;
-    populated = accumarray(group,1)>=limits.min_per_bin;
+    third = 3*(era-1)+1+sum(t>=limits.thirds(era,:),2);
     assert(all(accumarray(era,1,[n 1])>=10) && ...
-        all(accumarray(cells(populated,2),1,[n 1])>=3), ...
+        all(accumarray(third,1,[3*n 1])>=limits.min_per_bin), ...
         'fit_physiology_alignment:RestartCoverage', ...
-        '%s %s needs ten windows in at least three populated bins per EDF interval.',label,pair)
+        '%s %s needs ten windows per EDF interval with at least two in each local third.',label,pair)
+    % Every intercept must remain supported when an entire global bin
+    % is withheld, even if the interval is late in the recording.
+    populated = accumarray(group,1)>=limits.min_per_bin;
+    assert(all(accumarray(cells(populated,2),1,[n 1])>=2), ...
+        'fit_physiology_alignment:RestartCoverage', ...
+        '%s %s needs two populated recording-wide bins per EDF interval for global holdouts.',label,pair)
 end
 x = accumarray(group,t,[],@median);
 d = accumarray(group,y,[],@median);
@@ -270,6 +291,25 @@ if p95 > limits.prediction
         '%s %s held-out error %.1f ms exceeds %.1f ms.', ...
         label,pair,1000*p95,1000*limits.prediction)
 end
+if ~isempty(limits.cuts)
+    % Recompute the global bin medians from training observations only.
+    % A local third may cut across one or more global bin boundaries.
+    % Keep the ordinary drift model selected by the ten global folds.
+    for k = 1:3*n
+        keep = third~=k;
+        [training,~,idx] = unique([bin(keep) era(keep)],'rows');
+        model = median_line(accumarray(idx,t(keep),[],@median), ...
+            accumarray(idx,y(keep),[],@median),training(:,2),line(2)==0);
+        errors = sort(abs(y(~keep)-design(t(~keep),limits.cuts)*model'));
+        local_p95(k) = errors(ceil(0.95*numel(errors)));
+        if local_p95(k)>limits.prediction
+            error('fit_physiology_alignment:PoorPrediction', ...
+                ['%s %s EDF interval %d, local third %d held-out error %.1f ms ' ...
+                 'exceeds %.1f ms.'],label,pair,ceil(k/3),mod(k-1,3)+1, ...
+                1000*local_p95(k),1000*limits.prediction)
+        end
+    end
+end
 end
 
 function line = median_line(x,y,era,zero_drift)
@@ -278,6 +318,8 @@ function line = median_line(x,y,era,zero_drift)
 slope = 0;
 if ~zero_drift
     [i,j] = find(triu(era==era',1));
+    assert(~isempty(i),'fit_physiology_alignment:RestartCoverage', ...
+        'No within-interval slope remains after holding out observations.')
     slope = median((y(i)-y(j))./(x(i)-x(j)));
 end
 offsets = accumarray(era,y-slope*x,[],@median);

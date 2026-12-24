@@ -65,8 +65,11 @@ for r = 1:numel(index)
     if n(r) < 3
         status(r) = "sparse";
     end
-    % A bin can contain an amplifier restart. Never form a run, vote or
-    % slope across it. Report a trend only for a single uninterrupted span.
+    % Never form a run, vote or slope across a trigger or clinical restart.
+    % Report a trend only for a single uninterrupted span.
+    if isfield(timing,'restarts') && ~isempty(timing.restarts)
+        [~,~,seg] = unique([seg sum(x>=timing.restarts.gap_end_sec',2)],'rows');
+    end
     for s = unique(seg)'
         local = seg == s;
         times = x(local);

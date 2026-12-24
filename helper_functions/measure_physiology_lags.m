@@ -54,8 +54,16 @@ n = max(0, floor((duration - 6) / window_sec));
 centers = round(((duration - n*window_sec)/2 + (0:n-1)'*window_sec + half)*fs) / fs;
 if nargin >= 9
     centers = centers(centers-padded_half >= usable_sec(1) & centers+padded_half <= usable_sec(2));
-    n = numel(centers);
 end
+% The original and delivered passes use the same fixed grid. Exclude any
+% window whose signal or filter padding touches a known clinical outage.
+if isfield(edf_input,'clinical_outages_sec')
+    for gap = edf_input.clinical_outages_sec'
+        centers = centers(start_sec+centers+padded_half<=gap(1) | ...
+            start_sec+centers-padded_half>=gap(2));
+    end
+end
+n = numel(centers);
 pairs = ["EOG_M2","EOG_bipolar","ECG"];
 edf_pairs = {[1 2], [1 3], 4};
 low = [4 4 5];

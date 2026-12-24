@@ -1,4 +1,4 @@
-function candidates = detect_drift_zones(windows,polarities)
+function candidates = detect_drift_zones(windows,polarities,restarts)
 %DETECT_DRIFT_ZONES Locate persistent changes in the physiological delay.
 % Use only original, accepted measurements on the elapsed EDF clock. Never
 % contrast across a restart or between channels. The centers suggest where
@@ -9,8 +9,20 @@ if nargin < 2, polarities = []; end
 candidates = table('Size',[0 5],'VariableTypes',{'double','string','double','double','double'}, ...
     'VariableNames',{'segment','pair','center_sec','contrast_sec','lag_sec'});
 good = windows.status == "accepted" & isfinite(windows.delay_sec);
-for s = unique(windows.segment(good))'
-    part = windows(good & windows.segment==s,:);
+% A clinical restart can occur between two correctly paired triggers.
+% Keep the true segment ID for HD lookup and the ECG polarity vote.
+interval = ones(height(windows),1);
+if nargin>=3 && ~isempty(restarts)
+    for j=1:height(restarts)
+        interval = interval+(windows.time_sec>=restarts.flat_end_sec(j));
+        good = good & ~(windows.time_sec>=restarts.flat_start_sec(j) & ...
+            windows.time_sec<restarts.flat_end_sec(j));
+    end
+end
+groups = unique([windows.segment(good) interval(good)],'rows');
+for g = 1:size(groups,1)
+    s = groups(g,1);
+    part = windows(good & windows.segment==s & interval==groups(g,2),:);
     for pair = unique(part.pair)'
         w = sortrows(part(part.pair==pair,:),'time_sec');
         if pair=="ECG" && ~isempty(polarities)
