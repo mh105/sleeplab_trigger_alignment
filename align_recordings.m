@@ -11,6 +11,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % the separate trigger clocks and sample bounds across amplifier breaks.
 % A synchronized clinical flatline can qualify for a verified offset
 % change even inside a continuous trigger segment. Keep the shared drift.
+% An isolated auxiliary outage can instead interrupt just the trigger
+% clock. Correct it from paired pulses and keep continuous HD support.
 % Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
@@ -144,6 +146,30 @@ figure_cleanup{end+1} = save_and_track_alignment_figure(match_plot, ...
 figure_cleanup{end+1} = save_and_track_alignment_figure(drift_plot, ...
     clinical_directory,subject_code,4,'3_clock_drift');
 
+% The raw match and drift plots retain the two observed clocks. A verified
+% auxiliary-only interruption does not imply that either recording stopped.
+recording_base = fullfile(clinical_directory,[subject_code '_physiology_' execution_datetime]);
+trigger_label = trig_channel;
+if use_auto, trigger_label = auto_label; end
+auxiliary = detect_auxiliary_outages(matched_segments,edf_input,header_all, ...
+    signalHeader_all,signalCell_all,trigger_mode,trigger_label);
+if ~isempty(auxiliary)
+    raw_segments = matched_segments;
+    raw_residuals = segment_residuals;
+    writetable(auxiliary,[recording_base '_auxiliary_candidates.csv'])
+    [matched_segments,segment_residuals,auxiliary] = correct_auxiliary_clock( ...
+        raw_segments,raw_residuals,eeg_input,edf_input,auxiliary);
+    fprintf('\n*** Corrected %d EDF auxiliary outage(s) using trigger times. Retaining HD data. ***\n',height(auxiliary))
+    for j=1:height(auxiliary)
+        fprintf(['  Runs %d and %d -> segment %d. DC outage %.3f to %.3f s. ' ...
+            '%d missing pulse(s), measured DC step %+.2f ms.\n'], ...
+            auxiliary.before_segment(j),auxiliary.after_segment(j),auxiliary.segment(j), ...
+            auxiliary.flat_start_sec(j),auxiliary.flat_end_sec(j), ...
+            auxiliary.missing_pulses(j),1000*auxiliary.shift_sec(j))
+    end
+    save([recording_base '_auxiliary.mat'],'raw_segments','raw_residuals','auxiliary','matched_segments')
+end
+
 % Choose the check interval independently of the physiological fit. Keep
 % the full trigger table for both clock transformations and for output.
 usable_intervals = [zeros(height(matched_segments),1),matched_segments.edf_duration_sec];
@@ -198,7 +224,6 @@ n_segments = height(matched_segments);
 measurements = cell(n_segments,1);
 report_base = cell(n_segments,1);
 polarities = zeros(n_segments,1);
-recording_base = fullfile(clinical_directory,[subject_code '_physiology_' execution_datetime]);
 restarts = detect_edf_restarts(matched_segments,edf_input,header_all, ...
     signalHeader_all,signalCell_all,trigger_mode);
 if ~isempty(restarts)
@@ -239,6 +264,9 @@ end
 % 4.5) One additional physiological correction across elapsed EDF time.
 [pooled,clock] = recording_physiology_windows(measurements,matched_segments,trigger_Fs,usable_intervals);
 clock.restarts = restarts;
+if ~isempty(auxiliary)
+    clock.auxiliary = removevars(auxiliary,{'pulse_sec','pulse_error_sec'});
+end
 range_report.start_sec = clock.start_sec;
 writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
@@ -343,6 +371,15 @@ if ~isempty(recording_fit)
     range_report.physiology_status(:) = "pending verification";
     range_report.physiology_status(range_report.reference_windows == 0) = "projected";
 end
+if ~isempty(auxiliary)
+    auxiliary_checks = clock.auxiliary;
+    if ~isempty(recording_fit)
+        [auxiliary_checks,issue] = verify_auxiliary_continuity(pooled,recording_fit,clock.auxiliary);
+        if isempty(failure), failure = issue; end
+    end
+    writetable(auxiliary_checks,[recording_base '_auxiliary.csv'])
+    disp(auxiliary_checks,false)
+end
 timing_figures = cell(1,n_segments);
 for s = 1:n_segments
     segment = matched_segments(s,:);
@@ -388,6 +425,9 @@ for k = 1:numel(probes)
         subject_code,4,sprintf('6_drift_zone%02d',k));
 end
 if ~isempty(failure)
+    if ~isempty(auxiliary)
+        save_auxiliary_plots(auxiliary,auxiliary_checks,pooled,recording_fit,[],clinical_directory,subject_code)
+    end
     h = plot_recording_physiology(pooled,recording_fit,range_report,[],failure);
     save_and_track_alignment_figure(h,clinical_directory,subject_code,4,'5_recording_physiology');
     throw(failure)
@@ -484,6 +524,15 @@ if ~isempty(delivered_restarts)
     writetable(delivered_restarts,[recording_base '_delivered_restarts.csv'])
 end
 if isempty(failure), failure = restart_failure; end
+if ~isempty(auxiliary)
+    [delivered_auxiliary,issue] = verify_auxiliary_continuity(pooled,recording_fit,clock.auxiliary,confirmed);
+    if isempty(failure), failure = issue; end
+    disp(delivered_auxiliary,false)
+    writetable(delivered_auxiliary,[recording_base '_delivered_auxiliary.csv'])
+    save([recording_base '_auxiliary.mat'],'auxiliary_checks','delivered_auxiliary','-append')
+    figure_cleanup = [figure_cleanup save_auxiliary_plots(auxiliary,delivered_auxiliary, ...
+        pooled,recording_fit,confirmed,clinical_directory,subject_code)];
+end
 [delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
 if isempty(failure)
     failure = regional_failure;
@@ -572,6 +621,15 @@ if nargout == 0
     figure_cleanup = {};
 end
 
+end
+
+function cleanup = save_auxiliary_plots(auxiliary,report,windows,fit,confirmed,directory,subject)
+cleanup = cell(1,height(report));
+for j=1:height(report)
+    row = [report(j,:) auxiliary(j,{'pulse_sec','pulse_error_sec'})];
+    h = plot_auxiliary_alignment(row,windows,fit,confirmed);
+    cleanup{j} = save_and_track_alignment_figure(h,directory,subject,4,sprintf('3_auxiliary%02d',j));
+end
 end
 
 function limits = clinical_interval(limits,clock,s,center)

@@ -36,7 +36,9 @@ EOG or ECG can also establish temporary increases or
 decreases in drift. Each change requires fine local evidence and a check
 on the resampled signals. The public arguments stay the same.
 Each segment keeps its own trigger clock, even when amplifier restarts split
-the night. Short segments and segments without local physiological evidence
+the night. When the EDF auxiliary inputs alone drop out, the pipeline can
+remove a step in the trigger clock and keep the uninterrupted HD samples.
+Short segments and segments without local physiological evidence
 use the same correction. The reports identify where timing is unconfirmed.
 If triggers stop early on either system or both, the pipeline can fit the
 initial pairs and project that clock over the remaining overlap. This leading
@@ -50,7 +52,8 @@ flowchart LR
     C --> E["Check shared 63/64<br/>trigger coverage"]
     D --> E
     E --> F["Match continuous segments<br/>or project a leading clock"]
-    F --> T["Measure EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
+    F --> U["Check for isolated EDF auxiliary outages<br/>Correct verified trigger steps"]
+    U --> T["Measure EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
     T --> K["Check segments and ten time bins<br/>Check interruptions beyond paired triggers"]
     K --> G["Filter, resample and verify HD-EEG<br/>on the EDF clock"]
     G --> H["Place segments on the full EDF<br/>timeline and zero-fill gaps"]
@@ -73,7 +76,7 @@ The ten rows below correspond to the progress checklist for a full run of
 | 1 | Load or find the EDF trigger channel | `SleepEEG_loadedf`, `auto_trig_channel` | Trigger trace and native trigger sampling rate |
 | 2 | Load the HD-EEG recording | `ANT_interface_loadset` | EEGLAB `EEG` structure at 500 Hz |
 | 3 | Load the clinical EDF | `SleepEEG_loadedf` | Complete EDF and 256 Hz scalp-channel clock |
-| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `fit_physiology_alignment`, `physiology_region_checks` | Segment clocks, one clinical correction and local timing checks |
+| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_auxiliary_outages`, `correct_auxiliary_clock`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `fit_physiology_alignment`, `physiology_region_checks`, `verify_auxiliary_continuity` | Segment clocks, one clinical correction and local timing checks |
 | 5 | Truncate HD-EEG channels | `truncate_eeg_segments` | One channels-by-samples array per segment selected for resampling |
 | 6 | Resample the segments | `resample_eeg_segments`, `verify_physiology_alignment` | Filtered HD-EEG on the EDF sample grid and verification of delivered timing |
 | 7 | Rebuild the full timeline | `concatenate_eeg_segments`, `usable_edf_mask` | EDF-length array plus matched and usable sample masks |
@@ -585,6 +588,47 @@ matching tolerance. The Step 4.3 figure shows cumulative `y - x` for each
 segment. The optional third output of `extract_segments` contains a table
 of pulse times and residuals for each segment.
 
+#### Recover an outage confined to EDF auxiliary inputs
+
+In continuous mode, [detect_auxiliary_outages](helper_functions/detect_auxiliary_outages.m)
+checks the gaps between paired runs. The selected trigger and at least
+three other auxiliary inputs must share at least ten seconds of digital
+zero, with varying signals immediately before and after. Every available
+member of the known auxiliary bank must agree on the edges to within
+0.25 s at its native sampling rate. All 13 original clinical leads must
+stay finite with no full second of constant samples anywhere between the
+paired triggers. Without that evidence, the runs remain separate.
+
+[correct_auxiliary_clock](helper_functions/correct_auxiliary_clock.m)
+requires at least three pairs per adjoining run, an intact HD trigger
+schedule, no overlapping amplifier interruption and no unexplained EDF
+pulses. Each missing pulse must project into the outage from both sides.
+Any contradiction at this stage stops alignment.
+
+The fit uses only observed pairs. For adjoining runs, fit a common slope
+`d` and separate intercepts `c_j` to `y - x` using elapsed times from
+the first pair of the group. The signed step `c_(j+1) - c_j` must agree
+with the difference between the bracketing EDF interval and the HD
+interval scaled by `1 + d`, within two trigger tolerances. Remove the
+cumulative step from the EDF trigger times and repeat the ordinary clock
+fit and residual check. A negative step means the EDF trigger clock fell
+behind. Its correction also applies to the intercepts of later segments.
+
+The corrected runs form one continuous segment for filtering, physiological
+timing and resampling. The original EDF sample grid, observed outer pulse
+bounds and raw trigger plots stay intact. Only the trigger clock is
+corrected. Other gaps, including clinical restarts and HD disconnections,
+retain their own handling.
+
+[verify_auxiliary_continuity](helper_functions/verify_auxiliary_continuity.m)
+compares residuals from the same physiological pair before, inside and
+after the trigger gap, both before and after resampling. Each flank needs
+five reliable windows within 30 minutes, including one within ten minutes.
+Two consistent windows can support an interior estimate. A change over
+15 ms between stable medians of any pair stops export. When no pair can
+corroborate both flanks, the report says `trigger only`. All recording-wide
+timing, drift, support and delivery checks still apply.
+
 </details>
 
 ### 4.4. Measure physiological timing in each trigger segment
@@ -989,6 +1033,15 @@ triple from the same eligible measurements if a window fails confirmation.
 remeasured signal. The diagnostic time axis starts at the segment's first
 matched pulse. `recording_fit.zones` uses recording-wide EDF time.
 
+For an isolated auxiliary outage, `_auxiliary_candidates.csv` records the
+flatline and original run numbers. `_auxiliary.mat` preserves the original
+pairs and runs alongside the corrected segments, and `_triggers.csv`
+retains the observed EDF times with an `auxiliary_shift_sec` column.
+`_auxiliary.csv` and `_delivered_auxiliary.csv` give the signed step,
+corroborating pairs and local residuals on the recording clock. Times
+start at the first paired EDF pulse. The extra `step4_3_auxiliaryNN.png`
+figure shows the trigger discrepancy and local physiological checks.
+
 For a potential EDF restart, `_restart_candidates.csv` records the shared
 flatline and timing gap in seconds since the first paired EDF pulse. Equal
 `before_segment` and `after_segment` identify a clinical outage inside one
@@ -1197,7 +1250,9 @@ An unsupported or failed local check stops export even if the full-night
 The resampled segments are placed at their matching positions on an array with
 the exact length of the original EDF C3 channel. Samples before the first
 segment, between segments and after the last
-segment remain zero. The EDF time axis and original segment numbers stay intact.
+segment remain zero. The EDF time axis stays intact. Runs joined across a
+verified auxiliary outage share one segment number and keep the HD samples
+between the two bracketing pulses.
 The final mapped input center must also fall inside the
 same HD segment. Unsupported edge samples stay zero in the working
 array and are excluded from the Step 8 mask. The code never fills them
@@ -1374,7 +1429,7 @@ still closes the tracked set without affecting unrelated figures. The current
 filename tails after the common `<subject_code>_alignment_check_` prefix
 are `step3_clinical_trigger_c3_m1_e2`, `step4_1_trigger_intervals`,
 `step4_2_trigger_alignment`, `step4_3_clock_drift`, optionally
-`step4_3_segNN_AUTO_SHORTENED_<timestamp>`,
+`step4_3_auxiliaryNN` or `step4_3_segNN_AUTO_SHORTENED_<timestamp>`,
 `step4_4_segNN_physiology`, `step4_5_recording_physiology`, `step6_segNN_1_trace`,
 `step6_segNN_2_spectrum`, `step8_scalp_substitution`, `step9_1_spectrogram`, and
 `step9_2_eog`, each followed by `.png`.
