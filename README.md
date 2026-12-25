@@ -1036,6 +1036,37 @@ supported comparison still stops export when it involves at least six
 observations spanning five minutes. Missing measurements alone do not
 invalidate a continuous segment.
 
+#### Resolve regional disagreements from unstable ECG polarity
+
+In continuous mode, ECG may have clear local peaks yet fail the recording
+fit with `fit_physiology_alignment:UnstablePolarity`. When Mastoid supplies
+the clock, [check each disputed time](helper_functions/check_unstable_ecg.m)
+from both the segment and bin tests. The following conditions allow a
+visible warning while keeping the mastoid correction.
+
+* ECG polarity must be inconsistent in the affected segment. A validated
+  EOG fit or qualifying partial EOG support must corroborate Mastoid.
+* Within five minutes on either side of each disputed time, require at
+  least three distinct centers for Mastoid and three for the corroborating
+  EOG comparison. Require a shared center within three minutes. All must
+  be in the same trigger segment and uninterrupted clinical interval.
+* Alongside accepted measurements, this local check can use weak peaks
+  with absolute correlation at least 0.08 that pass both ordinary peak
+  separation tests. These peaks come from the full lag search. They
+  cannot fit a clock, qualify a corroborating pair or count toward the
+  ordinary coverage limits. Every qualifying local observation of both
+  comparisons must have its expected polarity and agree with the mastoid
+  clock within 15 ms.
+* Repeat the check after resampling, including original conflicts even
+  if ECG peaks disappear. Require the same EOG comparison and matching
+  window times and polarities before and after correction. Missing local
+  support or a contradictory check stops export.
+
+The log and recording-wide timing figure flag the discrepancy. The
+original ECG delays and regional review rows remain available for
+inspection. The existing checks for leading alignment and other ECG
+failure reasons still apply.
+
 #### Check the transition beyond observed triggers
 
 In **continuous** mode, the trigger matcher checks pulse intervals, amplifier
@@ -1070,6 +1101,7 @@ recording-wide results.
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
+| `_ecg_checks.csv`, `_delivered_ecg_checks.csv` | For disputed unstable ECG, the corroborating EOG comparison, local counts, distance to the nearest shared window in seconds and outcome at each time |
 | `_delivered.csv` | Remeasured windows, with newly accepted or sign-inconsistent peaks excluded from confirmation |
 | `_delivered_interruptions.csv` | Leading-mode projection checks repeated on the confirmed waveform measurements |
 | `_zoneNN_delivery.csv` | Counts, medians, absolute p95 and status for each local delivery check |

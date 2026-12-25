@@ -39,6 +39,7 @@ cv95 = nan(n,1);
 counts = zeros(n,1);
 bin_counts = zeros(n,1);
 pair_status = repmat("insufficient coverage",n,1);
+pair_failure_id = strings(n,1);
 bin_medians = nan(10,n);
 local_errors = nan(n,3*(height(restarts)+1));
 first_failure = [];
@@ -126,6 +127,7 @@ for p = 1:numel(pairs)
             first_failure = exception;
         end
         pair_status(p) = string(exception.message);
+        pair_failure_id(p) = string(exception.identifier);
         fprintf(' (rejected comparison)\n')
         warning(exception.identifier,'%s',exception.message)
         continue
@@ -156,7 +158,7 @@ offset = line(1) - drift*usable_sec(1);
 timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usable_sec, ...
     'reference',pairs(primary),'support',pairs(eligible), ...
     'pair_names',pairs,'populated_bins',bin_counts, ...
-    'accepted_counts',counts,'pair_status',pair_status, ...
+    'accepted_counts',counts,'pair_status',pair_status,'pair_failure_id',pair_failure_id, ...
     'held_out_p95_sec',cv95,'pair_models_sec',model(:,1:2));
 timing.zones = zones;
 if ~isempty(restarts)

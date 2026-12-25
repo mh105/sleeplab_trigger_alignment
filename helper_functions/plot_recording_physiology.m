@@ -1,4 +1,4 @@
-function h = plot_recording_physiology(windows, timing, segments, after, failure)
+function h = plot_recording_physiology(windows, timing, segments, after, failure, ecg_checks)
 %PLOT_RECORDING_PHYSIOLOGY Show the common fit and its verification on EDF time.
 % Window times and segment starts are relative to the first matched EDF
 % trigger. AFTER stores the measured residuals of the actual resampled data.
@@ -28,6 +28,10 @@ end
 if has_restarts
     r = timing.restarts;
     heading = [heading; edf_restart_heading(r)];
+end
+if nargin>=6 && ~isempty(ecg_checks) && all(ecg_checks.supported)
+    heading = [heading; "WARNING   |   Unstable ECG polarity   |   Mastoid and EOG support the correction at " + ...
+        height(ecg_checks) + " disputed times"];
 end
 if ~isempty(failure) || (has_fit && isfield(timing,'review_required') && timing.review_required)
     if ~isempty(failure) && ~(has_fit && isfield(timing,'review_id') && failure.identifier==timing.review_id)

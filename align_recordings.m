@@ -281,6 +281,7 @@ range_report.start_sec = clock.start_sec;
 writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
 regions = table();
+ecg_checks = table();
 failure = [];
 candidates = detect_drift_zones(pooled,polarities,restarts);
 probes = {};
@@ -374,7 +375,10 @@ if ~isempty(recording_fit)
         end
     end
     correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
-    [regions,failure] = physiology_region_checks(pooled,recording_fit,n_segments);
+    [regions,failure,ecg_checks] = physiology_region_checks(pooled,recording_fit,n_segments);
+    if ~isempty(ecg_checks)
+        writetable(ecg_checks,[recording_base '_ecg_checks.csv'])
+    end
     if isempty(failure) && recording_fit.review_required
         failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
     end
@@ -433,7 +437,7 @@ if ~isempty(failure)
     range_report.timing_error(:) = string(failure.identifier);
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes')
+save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes','ecg_checks')
 for k = 1:numel(probes)
     probe = probes{k};
     timing = [];
@@ -448,7 +452,7 @@ if ~isempty(failure)
     if ~isempty(auxiliary)
         save_auxiliary_plots(auxiliary,auxiliary_checks,pooled,recording_fit,[],clinical_directory,subject_code)
     end
-    h = plot_recording_physiology(pooled,recording_fit,range_report,[],failure);
+    h = plot_recording_physiology(pooled,recording_fit,range_report,[],failure,ecg_checks);
     save_and_track_alignment_figure(h,clinical_directory,subject_code,4,'5_recording_physiology');
     throw(failure)
 end
@@ -555,7 +559,12 @@ if ~isempty(auxiliary)
     figure_cleanup = [figure_cleanup save_auxiliary_plots(auxiliary,delivered_auxiliary, ...
         pooled,recording_fit,confirmed,clinical_directory,subject_code)];
 end
-[delivered_regions,regional_failure] = physiology_region_checks(confirmed,recording_fit,n_segments,true);
+prior = struct('windows',pooled,'checks',ecg_checks,'corroboration',delivery.corroboration);
+[delivered_regions,regional_failure,delivered_ecg_checks] = ...
+    physiology_region_checks(confirmed,recording_fit,n_segments,true,prior);
+if ~isempty(delivered_ecg_checks)
+    writetable(delivered_ecg_checks,[recording_base '_delivered_ecg_checks.csv'])
+end
 if isempty(failure)
     failure = regional_failure;
 end
@@ -593,8 +602,9 @@ for s = 1:n_segments
     save([report_base{s} '.mat'],'segment_delivery','physiology_status','-append')
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'delivery','delivered_regions','delivered_restarts','failure','probes','-append')
-h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure);
+save([recording_base '.mat'],'delivery','delivered_regions','delivered_restarts','failure','probes', ...
+    'delivered_ecg_checks','-append')
+h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure,delivered_ecg_checks);
 figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
     subject_code,4,'5_recording_physiology');
 if ~isempty(failure)

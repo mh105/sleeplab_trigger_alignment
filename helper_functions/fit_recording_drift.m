@@ -41,6 +41,7 @@ fit = fit_clock(windows,clock,zones);
 if ~isempty(selected)
     fit = reconcile_zones(fit,windows,clock,probes,selected,zones);
 end
+if nargin>=4, fit.trigger_mode = string(trigger_mode); end
 % Test unresolved small contrasts against the final common clock, including
 % any supported changes elsewhere. Delivery is checked again in Step 6.
 [probes,issue] = verify_retained_drift(probes,windows,fit);

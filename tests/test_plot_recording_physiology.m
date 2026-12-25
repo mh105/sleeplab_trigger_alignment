@@ -39,6 +39,21 @@ xlim(delivered,[0.5 1.75])
 verifyEqual(testCase,residual.XLim,[0.5 1.75])
 end
 
+function testUnstableECGWarningKeepsMeasuredPeaks(testCase)
+[w,fit,segments] = example_data();
+w.pair(1) = "Mastoid";
+fit.reference = "Mastoid";
+fit.support = "Mastoid";
+checks = table(true(3,1),'VariableNames',{'supported'});
+h = plot_recording_physiology(w,fit,segments,w,[],checks);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyTrue(testCase,any(contains(heading,"Unstable ECG polarity") & contains(heading,"3 disputed times")))
+ax = findall(h,'Tag','recording_residual');
+verifyNotEmpty(testCase,findall(ax,'DisplayName','ECG II'))
+end
+
 function testUsableLimitsAndNoDeliveryPanel(testCase)
 [windows,timing,segments] = example_data();
 segments.usable_start_sec = [180; 0; 0];

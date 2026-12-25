@@ -1,14 +1,18 @@
-function [regions,failure] = physiology_region_checks(windows,timing,n_segments,delivered)
+function [regions,failure,ecg_checks] = physiology_region_checks(windows,timing,n_segments,delivered,prior)
 %PHYSIOLOGY_REGION_CHECKS Test local evidence against one recording clock.
 % TIME_SEC and TIMING.USABLE_SEC use elapsed EDF seconds from the first
 % matched pulse. DELIVERED checks the remaining delay against zero. The
 % caller controls which delivered windows qualify as matched observations.
 % Report every segment and every tenth of the usable interval, including
 % regions with no observations. Return the failure for use after saving QA.
+% PRIOR carries original windows, ECG checks and delivered corroboration.
+% This permits rechecking the original ECG conflicts even if peaks disappear.
 if nargin < 4
     delivered = false;
 end
+if nargin < 5, prior = []; end
 failure = [];
+ecg_checks = table();
 reference = string(timing.reference);
 pairs = unique([reference;windows.pair],'stable');
 kind = repmat([repmat("segment",n_segments,1);repmat("bin",10,1)],numel(pairs),1);
@@ -34,8 +38,13 @@ assert(all(isfinite(residual) & fraction >= 0 & fraction <= 1), ...
     'physiology_region_checks:InvalidObservation', ...
     'Regional checks require finite measurements inside the usable interval.')
 bin = min(10,1+floor(10*fraction));
-% A noisy secondary trace can only be discounted where the chosen
-% reference actually confirms the common clock at the same window centers.
+% Preserve the existing exact-time rule for ordinary secondary disagreements.
+% A rejected ECG comparison on a continuous clock has a separate check.
+unstable = reference=="Mastoid" && isfield(timing,'trigger_mode') && ...
+    timing.trigger_mode=="continuous" && isfield(timing,'pair_failure_id') && ...
+    any(timing.pair_failure_id(timing.pair_names=="ECG")== ...
+        "fit_physiology_alignment:UnstablePolarity");
+disputed = cell(numel(index),1);
 confirmed = t(w.pair == reference & abs(residual) <= 0.015);
 for r = 1:numel(index)
     if kind(r) == "segment"
@@ -81,6 +90,12 @@ for r = 1:numel(index)
             continue
         end
         at = times(conflict);
+        if unstable && pair(r)=="ECG"
+            % A segment or bin can contain several widely separated runs.
+            % Check every center, including bin majorities outside a run.
+            disputed{r} = [disputed{r}; at];
+            continue
+        end
         supported = isfield(timing,'support') && ismember(pair(r),timing.support);
         persistent_conflict = supported && numel(at) >= 6 && at(end)-at(1) >= 300;
         if pair(r) ~= reference && ~persistent_conflict && ...
@@ -99,8 +114,43 @@ for r = 1:numel(index)
         break
     end
 end
+if unstable
+    if delivered && ~isempty(prior) && ~isempty(prior.checks)
+        % Keep the segment's warning (or failure) visible even if the
+        % original disputed ECG windows no longer pass peak selection.
+        for s = unique(prior.checks.segment)'
+            r = find(pair=="ECG" & kind=="segment" & index==s,1);
+            if ~isempty(r)
+                disputed{r} = union(disputed{r},prior.checks.time_sec(prior.checks.segment==s));
+            end
+        end
+    end
+    at = unique(vertcat(disputed{:}));
+    if ~isempty(at)
+        ecg_checks = check_unstable_ecg(windows,timing,at,delivered,prior);
+        bad = ecg_checks.time_sec(~ecg_checks.supported);
+        for r = find(~cellfun(@isempty,disputed))'
+            status(r) = "review";
+            if any(ismember(disputed{r},bad))
+                is_failure(r) = true;
+                status(r) = "conflict";
+            end
+        end
+        if ~isempty(bad) && isempty(failure)
+            failure = MException('physiology_region_checks:InconsistentTiming', ...
+                ['Unstable ECG disagrees with Mastoid. Local Mastoid and EOG support ' ...
+                 'is insufficient at %d of %d disputed times, first at %.1f EDF s.'], ...
+                numel(bad),numel(at),bad(1));
+        end
+        if isempty(bad)
+            warning('physiology_region_checks:UnstableECG', ...
+                ['ECG rejected for unstable polarity. Local Mastoid and EOG measurements ' ...
+                 'support the mastoid clock at all %d disputed times. Retaining ECG for review.'],numel(at))
+        end
+    end
+end
 regions = table(kind,index,pair,n,span_sec,median_sec,holdout_median_sec,p95_abs_sec,change_sec,status,is_failure);
-if any(status == "review")
+if any(status == "review" & cellfun(@isempty,disputed))
     warning('physiology_region_checks:SecondaryDisagreement', ...
         'Secondary timing disagrees where %s confirms the clock. See regional rows marked review.', ...
         reference)
