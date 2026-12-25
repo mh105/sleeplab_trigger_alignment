@@ -81,6 +81,24 @@ for config = [64, 0.5667; 128, -0.2833; 64, -2.23; 128, 2.34].'
 end
 end
 
+function testWideAdvanceStartsAtRecoveryOnly(testCase)
+for coarse = [-6 6]
+    % Leave enough HD support for both signs at the outer padded windows.
+    args = with_mastoid(make_fixture(128,446,.45,0,.025,12e-6));
+    shifted = with_mastoid(make_fixture(128,446,coarse+.45,0,.025,12e-6));
+    args{2}.EEG.data(:,100001:end) = shifted{2}.EEG.data(:,100001:end);
+    origin = (args{1}.edf_start_sample-1)/args{3}.trigger_Fs;
+    args{3}.wide_outage_sec = origin+[155 250];
+    args{3}.clinical_outages_sec = args{3}.wide_outage_sec;
+    args{3}.coarse_sec = coarse;
+    w = measure_physiology_lags(args{:});
+    verifyTrue(testCase,any(w.time_sec<155) && any(w.time_sec>=250))
+    verifyEqual(testCase,w.coarse_sec,coarse*(w.time_sec>=250))
+    verifyTrue(testCase,all(w.status=="accepted"))
+    verifyEqual(testCase,w.delay_sec,.45*ones(height(w),1),'AbsTol',.001)
+end
+end
+
 function testRejectPeaksAtSearchBoundary(testCase)
 for shift = [-2.5 2.5]
     args = with_mastoid(make_fixture(128,66,shift,0));

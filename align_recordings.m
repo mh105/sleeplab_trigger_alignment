@@ -15,6 +15,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % An uncorroborated correction stops for review before output substitution.
 % A synchronized clinical flatline can qualify for a verified offset
 % change even inside a continuous trigger segment. Keep the shared drift.
+% If all ordinary timing evidence disappears after a clinical outage,
+% two methods can nominate a new center for the same narrow checks.
 % An isolated auxiliary outage can instead interrupt just the trigger
 % clock. Correct it from paired pulses and keep continuous HD support.
 % Leading alignment requires full checks over projected trigger time.
@@ -225,19 +227,60 @@ end
 
 % 4.4) Measure on each trigger clock. No measurement or filter crosses a break.
 n_segments = height(matched_segments);
-measurements = cell(n_segments,1);
 report_base = cell(n_segments,1);
-polarities = zeros(n_segments,1);
-restarts = detect_edf_restarts(matched_segments,edf_input,header_all, ...
+[restarts,flatlines] = detect_edf_restarts(matched_segments,edf_input,header_all, ...
     signalHeader_all,signalCell_all,trigger_mode);
+origin = (matched_segments.edf_start_sample(1)-1)/trigger_Fs;
 if ~isempty(restarts)
-    origin = (matched_segments.edf_start_sample(1)-1)/trigger_Fs;
     edf_input.clinical_outages_sec = origin+[restarts.flat_start_sec restarts.flat_end_sec];
     fprintf('\n*** Found %d shared clinical EDF flatline(s). Checking offset changes. ***\n', ...
         height(restarts))
     disp(restarts,false)
     writetable(restarts,[recording_base '_restart_candidates.csv'])
 end
+% The initial pass is always the ordinary search. A retry needs an
+% independently observed outage AND a loss of ordinary coverage. Never
+% retry a failed drift, disagreement, review hold or delivery check.
+measure_all = @(edf) measure_segments(matched_segments,eeg_input,edf, ...
+    header_all,signalHeader_all,signalCell_all,channel_overrides,usable_intervals);
+[measurements,qualities,polarities,pooled,clock] = measure_all(edf_input);
+wide = plan_wide_search(flatlines,pooled,clock,range_report,usable_intervals);
+if ~isempty(wide)
+    s = wide.restart.after_segment;
+    fprintf(['\n*** No ordinary matches after shared EDF interruption. ' ...
+        'Testing +/-%.0f s in segment %d. ***\n'],wide_search_seconds(),s)
+    writetable(pooled,[recording_base '_ordinary_windows.csv'])
+    peaks = measure_wide_lags(matched_segments(s,:),eeg_input,edf_input,header_all, ...
+        signalHeader_all,signalCell_all,channel_overrides,wide.centers);
+    [candidate,checks] = select_wide_offset(peaks);
+    writetable(peaks,[recording_base '_wide_peaks.csv'])
+    writetable(checks,[recording_base '_wide_checks.csv'])
+    disp(checks,false)
+    save([recording_base '_wide.mat'],'wide','flatlines','peaks','checks','candidate')
+    h = plot_wide_search(peaks,checks,candidate);
+    figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+        subject_code,4,'4_wide_search');
+    if isempty(candidate)
+        range_report.recording_timing(:) = "review required";
+        range_report.timing_error(:) = "align_recordings:UnconfirmedWideSearch";
+        writetable(range_report,range_file)
+        error('align_recordings:UnconfirmedWideSearch', ...
+            'No unique, replicated two-method delay after the clinical outage. Review required.')
+    end
+    restarts = wide.restart;
+    restarts.coarse_sec = round(candidate.delay_sec);
+    edf_input.wide_outage_sec = origin+[restarts.flat_start_sec restarts.flat_end_sec];
+    edf_input.clinical_outages_sec = edf_input.wide_outage_sec;
+    edf_input.coarse_sec = restarts.coarse_sec;
+    fprintf(['*** %s agree near %+.3f s. Excluding EDF %.3f to %.3f s. ' ...
+        'Remeasuring with the ordinary +/-%.1f s search centered at %+.0f s after recovery. ***\n'], ...
+        strjoin(candidate.pairs,' and '),candidate.delay_sec,edf_input.wide_outage_sec, ...
+        physiology_search_seconds(),restarts.coarse_sec)
+    [measurements,qualities,polarities,pooled,clock] = measure_all(edf_input);
+    candidate.centers = wide.centers;
+    clock.wide_candidate = candidate;
+end
+clear measure_all
 for s = 1:n_segments
     segment = matched_segments(s,:);
     usable_sec = usable_intervals(s,:);
@@ -245,10 +288,8 @@ for s = 1:n_segments
     report_base{s} = sprintf('%s_seg%02d',recording_base,s);
     writetable(trigger_residuals,[report_base{s} '_triggers.csv'])
     physiology_window_sec = range_report.physiology_window_sec(s);
-    [measurements{s},channel_quality] = measure_physiology_lags(segment,eeg_input, ...
-        edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[],usable_sec);
-    [measurements{s},ecg_polarity] = filter_ecg_polarity(measurements{s});
-    polarities(s) = ecg_polarity;
+    channel_quality = qualities{s};
+    ecg_polarity = polarities(s);
     ecg = measurements{s}(measurements{s}.pair == "ECG",:);
     fprintf(['Segment %d, %d s windows, ECG polarity %+.0f (0 = undecided). ' ...
         '%d accepted, %d opposite-polarity windows excluded.\n'], ...
@@ -274,7 +315,6 @@ for s = 1:n_segments
 end
 
 % 4.5) One additional physiological correction across elapsed EDF time.
-[pooled,clock] = recording_physiology_windows(measurements,matched_segments,trigger_Fs,usable_intervals);
 clock.restarts = restarts;
 if ~isempty(auxiliary)
     clock.auxiliary = removevars(auxiliary,{'pulse_sec','pulse_error_sec'});
@@ -387,6 +427,12 @@ try
     if isempty(failure)
         [recording_fit,probes,failure,restart_checks] = ...
             fit_recording_drift(pooled,clock,probes,trigger_mode,terminal);
+        if isempty(failure) && ~isempty(wide)
+            r = recording_fit.restarts;
+            recording_fit.restarts.total_shift_sec = r.coarse_sec+r.shift_sec;
+            restart_checks.total_shift_sec = recording_fit.restarts.total_shift_sec;
+            recording_fit.restart_checks = restart_checks;
+        end
         if ~isempty(restart_checks)
             writetable(restart_checks,[recording_base '_restarts.csv'])
         end
@@ -412,10 +458,17 @@ if ~isempty(recording_fit)
             end
             fprintf('EDF +%.3f to %.3f s. Offset change %+.2f ms pending delivery checks.\n', ...
                 r.flat_start_sec(j),r.flat_end_sec(j),1000*r.shift_sec(j))
+            if ~isempty(wide)
+                fprintf('  Including the %+.0f s search center, the total restart shift is %+.6f s.\n', ...
+                    r.coarse_sec(j),r.total_shift_sec(j))
+            end
         end
     end
     correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
     [regions,failure,ecg_checks] = physiology_region_checks(pooled,recording_fit,n_segments);
+    if isempty(failure) && ~isempty(wide)
+        failure = verify_wide_search(pooled,recording_fit,clock.wide_candidate);
+    end
     if ~isempty(ecg_checks)
         writetable(ecg_checks,[recording_base '_ecg_checks.csv'])
     end
@@ -475,7 +528,8 @@ for s = 1:n_segments
 end
 figure_cleanup = [figure_cleanup timing_figures];
 if ~isempty(failure)
-    if ~isempty(recording_fit) && failure.identifier==recording_fit.review_id
+    if ~isempty(recording_fit) && (failure.identifier==recording_fit.review_id || ...
+            strcmp(failure.identifier,'align_recordings:WideSearchReview'))
         range_report.recording_timing(:) = "review required";
     else
         range_report.recording_timing(:) = "rejected";
@@ -526,8 +580,17 @@ end
 mark_step_done(5);
 
 %% Resample HD-EEG signal into EDF sampling rate
+% Keep all diagnostic windows on the recentered clock. Only the actual
+% sample lookup uses the total step, once, at the original recovery edge.
+sampling = correction;
+if ~isempty(wide)
+    lookup = recording_fit;
+    lookup.restarts.shift_sec = lookup.restarts.total_shift_sec;
+    sampling = segment_physiology_timing(lookup,clock,usable_intervals);
+    save([recording_base '.mat'],'sampling','-append')
+end
 [resampled_eeg_segment_data,resampling_figure_handles,valid_ranges] = ...
-    resample_eeg_segments(eeg_segment_data,matched_segments,edf_input,resampling_names,true,correction);
+    resample_eeg_segments(eeg_segment_data,matched_segments,edf_input,resampling_names,true,sampling);
 ids = matched_segments.segment_index.';
 figure_cleanup{end+1} = save_and_track_alignment_figure( ...
     reshape([resampling_figure_handles.trace(:).';resampling_figure_handles.spectrum(:).'],[],1), ...
@@ -622,6 +685,9 @@ if ~isempty(delivered_restarts)
     writetable(delivered_restarts,[recording_base '_delivered_restarts.csv'])
 end
 if isempty(failure), failure = restart_failure; end
+if isempty(failure) && ~isempty(wide)
+    failure = verify_wide_search(pooled,recording_fit,clock.wide_candidate,confirmed);
+end
 if ~isempty(auxiliary)
     [delivered_auxiliary,issue] = verify_auxiliary_continuity(pooled,recording_fit,clock.auxiliary,confirmed);
     if isempty(failure), failure = issue; end
@@ -754,6 +820,20 @@ if ~isempty(p.secondary)
 end
 fprintf('  First level %.2f to %.2f min, held-out p95 %.2f ms, spread %.2f ms. %s.\n', ...
     p.edges([1 end])/60,1000*p.first.p95_sec,1000*p.first.spread_sec,p.first.reason)
+end
+
+function [measurements,qualities,polarities,pooled,clock] = measure_segments( ...
+        segments,eeg,edf,header,signal_headers,signals,overrides,usable)
+n = height(segments);
+measurements = cell(n,1);
+qualities = cell(n,1);
+polarities = zeros(n,1);
+for s = 1:n
+    [w,qualities{s}] = measure_physiology_lags(segments(s,:),eeg,edf, ...
+        header,signal_headers,signals,overrides,[],usable(s,:));
+    [measurements{s},polarities(s)] = filter_ecg_polarity(w);
+end
+[pooled,clock] = recording_physiology_windows(measurements,segments,edf.trigger_Fs,usable);
 end
 
 function limits = clinical_interval(limits,clock,s,center)

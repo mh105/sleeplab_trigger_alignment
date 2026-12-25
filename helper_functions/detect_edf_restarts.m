@@ -1,10 +1,13 @@
-function restarts = detect_edf_restarts(segments,edf,header,signal_headers,signals,trigger_mode)
+function [restarts,flatlines] = detect_edf_restarts(segments,edf,header,signal_headers,signals,trigger_mode)
 %DETECT_EDF_RESTARTS Locate synchronous flatlines on the original EDF leads.
 % All seconds are relative to the first paired EDF pulse. Flat intervals
 % include the first constant sample and exclude the first recovered sample.
 % Inside one trigger segment the gap is the clinical outage alone. Across
 % two segments, retain the separate times of the matched trigger gap.
 % Candidate boundaries alone never establish an offset change.
+% FLATLINES preserves the shared physical intervals even when an individual
+% run covers too little of a trigger gap to propose an ordinary restart.
+flatlines = zeros(0,2);
 restarts = table('Size',[0 6],'VariableTypes',repmat("double",1,6), ...
     'VariableNames',{'before_segment','after_segment','flat_start_sec', ...
     'flat_end_sec','gap_start_sec','gap_end_sec'});
@@ -71,6 +74,7 @@ for k = 1:size(seeds,1)
     before = find(starts<flat(1),1,'last');
     after = find(stops>flat(2),1,'first');
     if isempty(before) || isempty(after), continue, end
+    flatlines(end+1,:) = flat-starts(1); %#ok<AGROW>
     if before==after
         relative_gap = flat-starts(1);
     else

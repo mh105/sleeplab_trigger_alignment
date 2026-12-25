@@ -63,7 +63,9 @@ args = fixture([120 200]);
 verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
 args = fixture([120.125 200]);
 verifyWarning(testCase,@()detect_edf_restarts(args{:}),'detect_edf_restarts:AmbiguousGap')
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
+[found,flatlines] = detect_edf_restarts(args{:});
+verifyEmpty(testCase,found)
+verifyEqual(testCase,flatlines,[120.125 200]-10.125)
 args = fixture([190 200]);
 args{1}.edf_end_sample(1) = 1+190*128;
 verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)

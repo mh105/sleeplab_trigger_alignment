@@ -34,6 +34,14 @@ if isempty(delivered)
         return
     end
     [offset,hr] = hd_sample_map(segment,duration);
+    if isfield(edf_input,'wide_outage_sec')
+        gap = edf_input.wide_outage_sec;
+        assert(origin+hi<=gap(1) || origin+lo>=gap(2), ...
+            'measure_qrs_delays:Outage','A QRS probe cannot cross the clinical outage.')
+        if origin+lo>=gap(2)
+            offset = offset+hr*edf_input.coarse_sec;
+        end
+    end
     first = segment.eeg_start_sample;
     bounds = [0 segment.eeg_end_sample-first];
     data = eeg_input.EEG.data;

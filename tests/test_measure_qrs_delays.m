@@ -30,6 +30,20 @@ for direction = [1 -1]
 end
 end
 
+function testProbeUsesPostRestartClockAndPreservesLocalRateChange(testCase)
+args = fixture(-1);
+original = measure_qrs_delays(args{:});
+origin = (args{1}.edf_start_sample-1)/args{3}.trigger_Fs;
+args{3}.wide_outage_sec = origin+[2 18];
+args{3}.coarse_sec = 121;
+args{1}.trigger_intercept_sec = args{1}.trigger_intercept_sec+121;
+beats = measure_qrs_delays(args{:});
+verifyEqual(testCase,beats.status,original.status)
+verifyEqual(testCase,beats.delay_sec,original.delay_sec,'AbsTol',1e-9)
+args{9} = [15 220];
+verifyError(testCase,@()measure_qrs_delays(args{:}),'measure_qrs_delays:Outage')
+end
+
 function testDeliveredSamplesAndMaskedEdges(testCase)
 args = fixture(-1);
 fs = args{3}.Fs;

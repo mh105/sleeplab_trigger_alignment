@@ -67,6 +67,13 @@ if isfield(edf_input,'clinical_outages_sec')
     end
 end
 n = numel(centers);
+% Coarse restart advances change only where we read the original HD
+% samples. All peak tests and the subsequent fit use the ordinary radius.
+offsets = repmat(source_offset,n,1);
+if (nargin<8 || isempty(resampled)) && isfield(edf_input,'wide_outage_sec')
+    post = start_sec+centers>=edf_input.wide_outage_sec(2);
+    offsets(post) = source_offset+hd_rate*edf_input.coarse_sec;
+end
 pairs = physiology_pairs();
 edf_pairs = {[1 2], [1 3], 4, [5 2]};
 low = [4 4 5 4];
@@ -77,6 +84,9 @@ windows = table(repelem(centers,np,1), repmat(pairs(:),n,1), ...
     repmat("unavailable",n*np,1),false(n*np,1),zeros(n*np,1), 'VariableNames', ...
     {'time_sec','pair','delay_sec','peak_r','competitor','nearby_peak','status', ...
     'masked','retained_fraction'});
+if isfield(edf_input,'wide_outage_sec')
+    windows.coarse_sec = edf_input.coarse_sec*(start_sec+windows.time_sec>=edf_input.wide_outage_sec(2));
+end
 rates = nan(size(edf_idx));
 for c = find(edf_idx ~= 0)
     k = edf_idx(c);
@@ -127,6 +137,7 @@ for p = 1:np
         row = np*(w-1)+p;
         inputs = (w-1)*count + (1:count);
         t = centers(w);
+        source_offset = offsets(w);
         % All indices below are zero-based until the actual array lookup.
         k0 = ceil(source_offset + (t-padded_half)*hd_rate);
         k1 = floor(source_offset + (t+padded_half)*hd_rate);

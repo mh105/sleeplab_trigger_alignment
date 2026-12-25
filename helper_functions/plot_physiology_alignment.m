@@ -37,6 +37,10 @@ delay = nexttile(layout, [2 1]);
 hold(delay, 'on')
 ylabel(delay, 'HD delay (ms)')
 title(delay, 'HD time after trigger alignment minus clinical EDF time   |   Positive means HD appears late')
+if ~isempty(windows) && ismember('coarse_sec',windows.Properties.VariableNames) && any(windows.coarse_sec)
+    title(delay,sprintf('Remaining HD delay after trigger alignment and %+.0f s post-interruption advance', ...
+        windows.coarse_sec(end)))
+end
 if has_fit
     residual = nexttile(layout, [2 1]);
     hold(residual, 'on')

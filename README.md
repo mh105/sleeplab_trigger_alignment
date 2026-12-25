@@ -729,8 +729,10 @@ It cannot recover clipped voltages. Step 8 still evaluates the original
 mastoid voltages separately for channel substitution.
 
 Clinical rates come from the EDF header and must be integer
-multiples of 256 Hz. Each pair searches ±2.5 s independently, both before
-and after resampling. The absolute
+multiples of 256 Hz. Each pair ordinarily searches ±2.5 s independently,
+both before and after resampling. Only a confirmed clinical interruption
+with missing ordinary matches can trigger a [wider search](#retry-after-loss-of-all-ordinary-matches).
+The absolute
 peak must clear its threshold and be at least 1.5 times the best competitor
 more than 150 ms away. A second local maximum 15–150 ms away that reaches
 90% of the best peak is also ambiguous. This check helps distinguish nearby
@@ -789,7 +791,7 @@ The following conservative thresholds are provisional.
    the second immediately before and after its flatline. If the outage
    overlaps a trigger gap, it must cover at least 80% of the gap between
    two adjacent segments. Ambiguous overlaps produce a warning and cannot
-   authorize an offset change. No trigger gap is required within a segment.
+   individually authorize an offset change. No trigger gap is required within a segment.
    Omit measurement windows whose inputs or filter padding overlap the
    outage. Search for temporary rate changes separately on each side.
 2. A qualifying gap splits the intercept of the recording model. The
@@ -828,6 +830,52 @@ existing trigger gap, keep the trigger-defined padding and apply the shift
 at the first paired pulse of the following segment. Both cases retain the
 new offset in later segments. The fit makes no estimate of when inside
 the outage the offset changed. Leading mode has no such correction.
+
+#### Retry after loss of all ordinary matches
+
+The [retry decision](helper_functions/plan_wide_search.m) uses the physical
+flatlines and the **original** ±2.5 s results. It requires one shared
+clinical outage in continuous mode, at least 20 accepted windows from one
+measure in the preceding segment or interval, and no accepted matches
+from the break through the end of usable time, including the final tenth.
+An opposite-polarity ECG match after the break also prevents this retry.
+An automatically shortened HD interval stays on the ordinary path because
+its terminal filter guard was calculated on the original trigger clock.
+Ordinary disagreement,
+unstable drift, missing corroboration and delivery failures never trigger it.
+
+For this retry only, successive shared flatlines separated by at most
+180 s may define one outage. Shared flatlines must occupy at least half
+that interval. Its span must cover at least 80% of any intervening trigger
+gap, and may span at most two adjacent segments. Exclude the **entire**
+interval, including brief returns, from timing and HD substitution. Retain
+the original trigger fits and any longer trigger-defined padding.
+
+1. [Measure coarse lags](helper_functions/measure_wide_lags.m) at 20 fixed
+   post-recovery centers within the next usable trigger interval. Each
+   60 s clinical window has its own disjoint HD search span, with up to
+   ±180 s of lag and 3 s of filter padding. Require at least half the
+   clinical samples after masking clipped samples and filter support.
+   Keep the strongest absolute normalized correlation at full overlap.
+2. [Nominate one center](helper_functions/select_wide_offset.m) using odd
+   windows. The same two methods must produce peaks with |r| ≥ 0.10,
+   consistent polarity per method and lag differences ≤30 ms. Both lags
+   must lie outside ±2.5 s and at least 50 ms inside the wider search.
+   Require four of ten pair means within 100 ms of their median and
+   four of ten even windows confirming that frozen center and signs.
+   Repeated competing centers or polarities require review.
+3. Round the confirmed center to the nearest second and repeat the
+   ordinary ±2.5 s measurements around that advance after recovery. Only
+   these ordinary measurements enter the fit. Keep all recording, local
+   and restart checks. [Require two full fits](helper_functions/verify_wide_search.m)
+   that reproduce the proposed delay within 100 ms at the median and
+   each have at least ten additional post-recovery windows with absolute
+   residual p95 ≤15 ms, excluding the 20 search centers. Repeat that check
+   on the delivered data. A local ECG rate change remains eligible, while
+   ECG alone cannot establish recording-wide timing.
+4. Apply the sum of the coarse advance and fitted restart shift once
+   during HD resampling. Delivery checks search around zero. Exclude
+   samples beyond either end of the original HD support.
 
 #### Detect and refine temporary rate changes
 
@@ -1193,6 +1241,15 @@ When the model reaches local verification, `_restarts.csv` and
 `_delivered_restarts.csv` record the signed shift, evidence and residuals
 on both sides before and after resampling, respectively. The recording
 plot marks flatline edges in teal and breaks the fitted line at the gap.
+
+For a wide retry, `_ordinary_windows.csv` retains the initial failed
+measurements. The Step 4 wide-search figure, `_wide_peaks.csv`,
+`_wide_checks.csv` and `_wide.mat` show the candidate evidence, including
+unconfirmed peaks. The MAT file retains the original shared flatlines.
+The main window tables and fitted delays use the recentered clock.
+Restart tables report `coarse_sec`, the residual `shift_sec` and their
+sum `total_shift_sec`. The recording MAT file saves the actual per-segment
+resampling parameters in `sampling`.
 
 The range report records the segment start on the EDF clock, accepted
 and confirmed reference counts and the local `physiology_status`. A

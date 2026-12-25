@@ -27,6 +27,8 @@ function [resampled_eeg_segment_data, sanity_figure_handles, valid_ranges] = ...
 %   [first last] for each segment. Columns outside these bounds remain
 %   zero and must be excluded from the matched mask in Step 7. The same
 %   applies to any clinical restart interval [start,end) within a segment.
+%   Optional EDF_INPUT.wide_outage_sec is one [start,end) in absolute
+%   EDF seconds. A crossing outage trims support at the segment edges.
 %   When these occur, both QA plots use the longest uninterrupted span.
 
 if nargin < 5
@@ -78,6 +80,15 @@ assert(abs(scalp_samples_per_trigger_sample - ...
     'EDF trigger sampling rate.'])
 
 resampled_eeg_segment_data = cell(n_segments, 1);
+wide_outage = [];
+if isfield(edf_input,'wide_outage_sec') && ~isempty(edf_input.wide_outage_sec)
+    interval = edf_input.wide_outage_sec;
+    assert(isnumeric(interval) && isreal(interval) && isequal(size(interval),[1 2]) && ...
+        all(isfinite(interval)) && interval(1)>=0 && interval(2)>interval(1), ...
+        'resample_eeg_segments:InvalidOutage', ...
+        'Expected a single increasing pair of absolute EDF outage times.')
+    wide_outage = ceil(double(interval)*edf_Fs);
+end
 
 for segment_i = 1:n_segments
     assert(size(eeg_segment_data{segment_i}, 1) == ...
@@ -127,7 +138,6 @@ for segment_i = 1:n_segments
     end
     valid_range = supported_range(source_offset, effective_hd_eeg_Fs, ...
         eeg_sample_span, edf_Fs, expected_sample_count, segment_i, knots);
-    valid_ranges(segment_i, :) = valid_range;
     % Zero-based, half-open EDF sample intervals. Round both limits up
     % so the first recovered sample uses the new offset immediately.
     gap_samples = ceil(gaps * edf_Fs);
@@ -136,6 +146,26 @@ for segment_i = 1:n_segments
             'scalp samples outside HD support.\n'],segment_i, ...
             valid_range(1)-1,expected_sample_count-valid_range(2))
     end
+    if ~isempty(wide_outage)
+        % A shared outage may extend beyond both sides of the trigger
+        % gap. Leave strictly internal restarts to the piecewise map.
+        edge = wide_outage - round((double(matched_segments.edf_start_sample(segment_i))-1) ...
+            * scalp_samples_per_trigger_sample);
+        supported = valid_range;
+        if edge(1)<=0
+            valid_range(1) = max(valid_range(1),edge(2)+1);
+        elseif edge(2)>=expected_sample_count
+            valid_range(2) = min(valid_range(2),edge(1));
+        end
+        assert(valid_range(2)>valid_range(1),'resample_eeg_segments:InsufficientOverlap', ...
+            'Segment %d has fewer than two supported samples outside the clinical outage.',segment_i)
+        if any(supported~=valid_range)
+            fprintf(['  Segment %d: clinical outage excludes %d additional leading and ' ...
+                '%d additional trailing scalp samples.\n'],segment_i, ...
+                valid_range(1)-supported(1),supported(2)-valid_range(2))
+        end
+    end
+    valid_ranges(segment_i, :) = valid_range;
 
     % 1. Convert every channel to double before filtering and resampling.
     processed_eeg_segment = double(eeg_segment_data{segment_i});

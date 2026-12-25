@@ -63,6 +63,36 @@ verifyEqual(testCase,out{1}(neighbors),original{1}(neighbors),'AbsTol',1e-5)
 verifyGreaterThan(testCase,min(abs(out{1}(neighbors))),.01)
 end
 
+function testWideOutageClipsBothEdgesWithoutExtendingHdSupport(testCase)
+[s,edf] = fixture();
+s = s([1 1],:);
+starts = [10.125;310.125];
+s.edf_start_sample = 1+starts*edf.trigger_Fs;
+s.edf_end_sample = s.edf_start_sample+240*edf.trigger_Fs;
+s.eeg_start_sample(2) = 1+300*500;
+s.eeg_end_sample(2) = 1+540*500;
+s.trigger_intercept_sec(:) = 0;
+s.trigger_drift_sec_per_sec(:) = 0;
+% The first edge falls between samples. The second is the first
+% recovered sample, inclusive. An HD advance also trims the far end.
+edf.wide_outage_sec = starts.'+[180+1/512 40];
+edf.DC_trace = zeros(1,560*edf.trigger_Fs);
+timing = repmat(struct('offset_sec',0,'drift_sec_per_sec',0),2,1);
+timing(2).offset_sec = 121;
+x = cos(2*pi*9.5*(0:240*500)/500);
+[out,~,bounds] = resample_eeg_segments({x,x},s,edf,{'C3'},false,timing);
+verifyEqual(testCase,bounds,[1 180*256+1;40*256+1 119*256+1])
+verifyEqual(testCase,nnz(out{1}(bounds(1,2)+1:end)),0)
+verifyEqual(testCase,nnz(out{2}(1:bounds(2,1)-1)),0)
+verifyEqual(testCase,nnz(out{2}(bounds(2,2)+1:end)),0)
+verifyEqual(testCase,out{1}(bounds(1,2)),1,'AbsTol',5e-4)
+verifyEqual(testCase,out{2}(bounds(2,1)),-1,'AbsTol',5e-4)
+[~,mask] = concatenate_eeg_segments(out,s,edf,{'C3'},bounds);
+t = (0:numel(mask)-1)/edf.Fs;
+verifyEqual(testCase,mask,(t>=starts(1) & t<edf.wide_outage_sec(1)) | ...
+    (t>=edf.wide_outage_sec(2) & t<=starts(2)+119))
+end
+
 function testRejectOverlappingRampOrReversedSourceClock(testCase)
 [s,edf,timing] = fixture();
 apply = @(t)resample_eeg_segments({zeros(1,240*500+1)},s,edf,{'C3'},false,t);
