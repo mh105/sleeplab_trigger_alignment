@@ -34,7 +34,7 @@ args = make_fixture(128,900,0.45,12e-6);
 args{1}.edf_duration_sec = 900;
 args{1}.trigger_mode = "continuous";
 w = measure_physiology_lags(args{:},[],[0 900]);
-verifyEqual(testCase,w.time_sec,repelem((30:30:870)',3))
+verifyEqual(testCase,w.time_sec,repelem((30:30:870)',4))
 fit = fit_physiology_alignment(w,900,1);
 verifyEqual(testCase,fit.offset_sec,0.45,'AbsTol',0.001)
 verifyEqual(testCase,fit.drift_sec_per_sec,12e-6,'AbsTol',1e-6)
@@ -54,7 +54,7 @@ seg.edf_duration_sec = 1094;
 args{1} = seg;
 args{2}.amplifier_interruptions = table();
 w = measure_physiology_lags(args{:});
-verifyEqual(testCase,height(w),3*36)
+verifyEqual(testCase,height(w),4*36)
 fit = fit_physiology_alignment(w,1094,3);
 w.delay_sec(w.time_sec>547) = w.delay_sec(w.time_sec>547) + 0.620;
 [checks,failure] = detect_physiology_interruptions(w,seg,args{2},[0 1094],fit);
@@ -69,29 +69,31 @@ end
 
 function testSignedSubsampleDelayAndPolarity(testCase)
 for config = [64, 0.5667; 128, -0.2833; 64, -2.23; 128, 2.34].'
-    args = make_fixture(config(1), 126, config(2), 0);
+    args = with_mastoid(make_fixture(config(1), 126, config(2), 0));
     w = measure_physiology_lags(args{:});
-    verifyEqual(testCase, w.time_sec, repelem([33; 93], 3))
-    verifyEqual(testCase, w.pair, repmat(["EOG_M2"; "EOG_bipolar"; "ECG"], 2, 1))
-    verifyEqual(testCase, w.status, repmat("accepted", 6, 1))
-    verifyEqual(testCase, sign(w.peak_r), repmat([-1; -1; 1], 2, 1))
-    verifyEqual(testCase, w.delay_sec, repmat(config(2), 6, 1), 'AbsTol', 0.001)
+    verifyEqual(testCase, w.time_sec, repelem([33; 93], 4))
+    verifyEqual(testCase, w.pair, repmat(["EOG_M2"; "EOG_bipolar"; "ECG"; "Mastoid"], 2, 1))
+    verifyEqual(testCase, w.status, repmat("accepted", 8, 1))
+    verifyEqual(testCase, sign(w.peak_r), repmat([-1; -1; 1; 1], 2, 1))
+    verifyEqual(testCase, w.delay_sec, repmat(config(2), 8, 1), 'AbsTol', 0.001)
+    verifyFalse(testCase,any(w.masked))
+    verifyEqual(testCase,w.retained_fraction,ones(8,1))
 end
 end
 
 function testRejectPeaksAtSearchBoundary(testCase)
 for shift = [-2.5 2.5]
-    args = make_fixture(128,66,shift,0);
+    args = with_mastoid(make_fixture(128,66,shift,0));
     w = measure_physiology_lags(args{:});
-    verifyEqual(testCase,w.status,repmat("search limit",3,1))
+    verifyEqual(testCase,w.status,repmat("search limit",4,1))
 end
 end
 
 function testDriftOverThirtyMinutes(testCase)
 % Relative drift beyond the trigger-derived sample rate.
-args = make_fixture(128, 1806, -0.22, 18e-6);
+args = with_mastoid(make_fixture(128, 1806, -0.22, 18e-6));
 w = measure_physiology_lags(args{:});
-verifyEqual(testCase, height(w), 90)
+verifyEqual(testCase, height(w), 120)
 verifyTrue(testCase, all(w.status == "accepted"))
 verifyEqual(testCase, w.delay_sec, -0.22 + 18e-6*w.time_sec, 'AbsTol', 0.001)
 fit = fit_physiology_alignment(w,1806,1);
@@ -219,7 +221,7 @@ aligned.valid_range = range;
 delivery = verify_physiology_alignment(before,after,fit,duration,1);
 verifyLessThan(testCase,delivery.p95_abs_sec,0.001)
 verifyGreaterThan(testCase,nnz(after.status=="edge"),0)
-heart = quality.channel == "Lm-Rm";
+heart = quality.channel == "Lm-Rm" & quality.pair=="ECG";
 verifyEqual(testCase, quality.status(heart)=="edge",after.status(after.pair=="ECG")=="edge")
 % A delivery error must be caught even if the pre-resampling fit was good.
 aligned.data(end,:) = circshift(aligned.data(end,:),32);
@@ -231,11 +233,11 @@ end
 function testFittedClockMovesWindowPaddingAndInterpolationTogether(testCase)
 % The first HD sample is 10 ms later than the first EDF pulse. Do not
 % borrow earlier HD data to fill the first window's filter padding.
-args = make_fixture(128,126,0.35,0,0.010,-100e-6);
+args = with_mastoid(make_fixture(128,126,0.35,0,0.010,-100e-6));
 [w, q] = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, [repmat("edge",3,1); repmat("accepted",3,1)])
+verifyEqual(testCase, w.status, [repmat("edge",4,1); repmat("accepted",4,1)])
 verifyTrue(testCase, all(q.status(q.time_sec == 33) == "edge"))
-verifyEqual(testCase, w.delay_sec(4:6), repmat(0.35,3,1), 'AbsTol', 0.001)
+verifyEqual(testCase, w.delay_sec(5:8), repmat(0.35,4,1), 'AbsTol', 0.001)
 end
 
 function testUsableRangeKeepsFullClockAndRequiresFilterPadding(testCase)
@@ -244,13 +246,13 @@ full = measure_physiology_lags(args{:});
 % Centers at 93 and 213 are inside the range but their padding is not.
 [w, channels] = measure_physiology_lags(args{:},[],[61 245]);
 verifyEqual(testCase,w,full(full.time_sec==153,:))
-verifyEqual(testCase,channels.time_sec,repmat(153,11,1))
+verifyEqual(testCase,channels.time_sec,repmat(153,15,1))
 partial = measure_physiology_lags(args{:},[],[60 246]);
 verifyEqual(testCase,partial,full(full.time_sec>=93 & full.time_sec<=213,:))
 end
 
 function testOverridesAndFaultyMastoid(testCase)
-args = make_fixture(64, 66, 0.14, 0);
+args = with_mastoid(make_fixture(64, 66, 0.14, 0));
 args{2}.EEG.chanlocs(1).labels = 'ALT';
 args{2}.EEG.chanlocs(2).labels = 'RD5';
 args{2}.EEG.chanlocs(3).labels = 'R2';
@@ -260,30 +262,34 @@ verifyTrue(testCase, all(w.status == "accepted"))
 % A faulty M2 is below its rail, but exceeds the local voltage threshold.
 args{6}{2} = args{6}{2} + 1100;
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, ["bad signal"; "accepted"; "accepted"])
+verifyEqual(testCase, w.status, ["bad signal"; "accepted"; "accepted"; "bad signal"])
+verifyEqual(testCase, w.masked, logical([1;0;0;1]))
 verifyEqual(testCase, w.delay_sec(2:3), [0.14; 0.14], 'AbsTol', 0.001)
 verifyEqual(testCase, quality.channel(quality.system=="HD"), ...
-    ["ALT";"RD5";"ALT";"R2";"Lm";"Rm"])
-verifyEqual(testCase, quality.status(quality.channel=="M2"), "high voltage")
+    ["ALT";"RD5";"ALT";"R2";"Lm";"Rm";"Lm";"Rm"])
+verifyEqual(testCase, quality.status(quality.channel=="M2"), repmat("high voltage",2,1))
 verifyTrue(testCase, all(quality.status(quality.channel~="M2")=="ok"))
 end
 
 function testFlatInputAndFlatDifference(testCase)
-args = make_fixture(128, 66, 0.1, 0);
+args = with_mastoid(make_fixture(128, 66, 0.1, 0));
 args{2}.EEG.data(2,:) = 42;
 args{6}{3} = args{6}{1};
 w = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, ["bad signal"; "flat difference"; "accepted"])
+verifyEqual(testCase, w.status, ["bad signal"; "flat difference"; "accepted"; "accepted"])
 end
 
 function testClippingIsLocalAndCheckedBeforeDecimation(testCase)
-args = make_fixture(64, 126, -0.1, 0);
+args = with_mastoid(make_fixture(64, 126, -0.1, 0));
 args{6}{1}(25*256+1) = args{5}(1).physical_min;
 % A near-rail sample on the skipped phase of 512 Hz ECG.
 args{6}{4}(25*512+2) = args{5}(4).physical_max - 11720/65535;
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, [repmat("bad signal",3,1); repmat("accepted",3,1)])
-verifySize(testCase,quality,[22 5])
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "bad signal"; repmat("accepted",5,1)])
+verifyEqual(testCase, w.masked, [true(2,1);false(6,1)])
+verifyEqual(testCase, w.retained_fraction, [repmat(1-65/(60*256),2,1);0;ones(5,1)])
+verifyEqual(testCase, w.delay_sec(1:2), [-.1;-.1], 'AbsTol', .001)
+verifySize(testCase,quality,[30 5])
 bad = quality(quality.status~="ok",:);
 verifyEqual(testCase,bad.channel, ["E1";"E1";"ECG II"])
 verifyEqual(testCase,bad.pair, ["EOG_M2";"EOG_bipolar";"ECG"])
@@ -298,12 +304,127 @@ args{2}.EEG.data(2,:) = 0;
 args{6}{1}(5000) = args{5}(1).physical_max;
 args{6}{2} = args{6}{2} + 1100;
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase,w.status,["bad signal";"bad signal";"accepted"])
+verifyEqual(testCase,w.status,["bad signal";"bad signal";"accepted";"unavailable"])
 verifyTrue(testCase,all(isnan(w.peak_r(1:2))))
 m2 = quality(quality.pair=="EOG_M2",:);
 verifyEqual(testCase,m2.system,["HD";"HD";"EDF";"EDF"])
 verifyEqual(testCase,m2.channel,["VEOGL";"RD6";"E1";"M2"])
 verifyEqual(testCase,m2.status,["nonfinite";"flat";"clipped";"high voltage"])
+end
+
+function testCommonVoltageOnBipolarInputsAndLocalProbes(testCase)
+% In a 10 s probe a 2.3 s lag would discard almost a quarter of the EDF
+% evidence without the extra HD context. Use integer lag samples so the
+% discrete peak height is unaffected by sub-sample interpolation.
+for shift = [-592 592]/256
+    args = with_mastoid(make_fixture(128,66,shift,0));
+    clean = measure_physiology_lags(args{:});
+    for c = [1 2 3 5]
+        args{6}{c} = args{6}{c}+1100;
+    end
+    [w,quality] = measure_physiology_lags(args{:});
+    verifyEqual(testCase,w(3,:),clean(3,:))
+    verifyEqual(testCase,w.masked,logical([1;1;0;1]))
+    verifyEqual(testCase,w.retained_fraction,ones(4,1))
+    verifyEqual(testCase,nnz(quality.status=="high voltage"),6)
+    verifyEqual(testCase,w.status,repmat("accepted",4,1))
+    verifyEqual(testCase,w.delay_sec,repmat(shift,4,1),'AbsTol',.001)
+    for c = [1 5]
+        args{6}{c}(1:2*256:end) = args{5}(c).physical_max;
+    end
+    for width = [10 20]
+        local = measure_physiology_lags(args{:},[],[0 66],width);
+        part = local(local.pair~="ECG",:);
+        verifyEqual(testCase,height(part),3*60/width)
+        verifyTrue(testCase,all(part.masked & part.status=="accepted"))
+        verifyEqual(testCase,part.retained_fraction,repmat(1-65/512,height(part),1))
+        verifyGreaterThan(testCase,min(abs(part.peak_r)),.99)
+        verifyEqual(testCase,part.delay_sec,shift*ones(height(part),1),'AbsTol',.001)
+    end
+end
+end
+
+function testHalfRetainedAndRejectedMask(testCase)
+args = with_mastoid(make_fixture(128,66,.65,0));
+% Sparse rails and their +/-32 sample guards cover exactly half the window.
+first = 1+256*((args{1}.edf_start_sample-1)/128+3);
+last = 30*256-33;
+args{6}{5}(first+[0:64:last last]) = args{5}(5).physical_min;
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"accepted")
+verifyTrue(testCase,w.masked(4))
+verifyEqual(testCase,w.retained_fraction(4),.5)
+verifyEqual(testCase,w.delay_sec(4),.65,'AbsTol',.001)
+% One additional guarded sample on M2 leaves insufficient joint support.
+args{6}{2}(first+last+1) = args{5}(2).physical_max;
+[w,q] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"bad signal")
+verifyTrue(testCase,w.masked(4))
+verifyEqual(testCase,w.retained_fraction(4),.5-1/(60*256),'AbsTol',eps)
+verifyTrue(testCase,isnan(w.peak_r(4)))
+verifyEqual(testCase,q.status(q.pair=="Mastoid" & q.system=="EDF"),["clipped";"clipped"])
+verifyEqual(testCase,w.status(1:3),repmat("accepted",3,1))
+end
+
+function testRailGuardsCoverSkippedNativePhaseAndFilterPadding(testCase)
+args = with_mastoid(make_fixture(128,66,-.78,0));
+for c = [2 5]
+    x = args{6}{c};
+    args{6}{c} = interp1(1:numel(x),x,1:.5:numel(x)+.5,'linear','extrap');
+    args{5}(c).samples_in_record = 1024;
+end
+first = 1+512*((args{1}.edf_start_sample-1)/128+3);
+% A rail just before the window, another on a skipped decimation phase.
+args{6}{2}(first-1) = args{5}(2).physical_min;
+args{6}{5}(first+10*512+1) = args{5}(5).physical_max-2930/65535;
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"accepted")
+verifyEqual(testCase,w.retained_fraction(4),1-(32+64)/(60*256),'AbsTol',eps)
+verifyEqual(testCase,w.delay_sec(4),-.78,'AbsTol',.001)
+% Reversing the spikes must leave no trace in the correlation.
+args{6}{2}(first-1) = args{5}(2).physical_max;
+args{6}{5}(first+10*512+1) = args{5}(5).physical_min;
+other = measure_physiology_lags(args{:});
+verifyEqual(testCase,w(4,:),other(4,:))
+end
+
+function testMaskedMastoidOnDeliveredSamples(testCase)
+duration = 246;
+args = with_mastoid(make_fixture(64,duration,.37,0));
+args{6}{5}(100*256) = args{5}(5).physical_min;
+before = measure_physiology_lags(args{:});
+row = before.pair=="Mastoid" & before.masked;
+verifyEqual(testCase,nnz(row),1)
+verifyEqual(testCase,before.delay_sec(row),.37,'AbsTol',.001)
+[segments,labels] = truncate_eeg_segments(args{1},args{2},{'VEOGL','M2','Fp2'},{},true);
+timing = struct('offset_sec',.37,'drift_sec_per_sec',0);
+[data,~,bounds] = resample_eeg_segments(segments,args{1},args{3},labels,false,timing);
+aligned = struct('data',data{1},'labels',{labels},'valid_range',bounds);
+[after,q] = measure_physiology_lags(args{:},aligned);
+verifyEqual(testCase,after.status(row),"accepted")
+verifyTrue(testCase,after.masked(row))
+verifyEqual(testCase,after.retained_fraction(row),before.retained_fraction(row))
+verifyEqual(testCase,after.delay_sec(row),0,'AbsTol',.001)
+verifyEqual(testCase,q.channel(q.pair=="Mastoid" & q.time_sec==after.time_sec(row)), ...
+    ["Lm-Rm";"M1";"M2"])
+end
+
+function testMastoidFlatMissingNonfiniteAndInvalid(testCase)
+args = with_mastoid(make_fixture(128,66,.18,0));
+args{6}{5} = args{6}{2};
+args{6}{5}(5000) = args{5}(5).physical_max;
+w = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"flat difference")
+args{6}{2}(:) = 0;
+args{6}{5}(2500) = NaN;
+[w,q] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"bad signal")
+verifyFalse(testCase,w.masked(4))
+verifyEqual(testCase,q.status(q.pair=="Mastoid" & q.system=="EDF"),["nonfinite";"flat"])
+args{5}(5).physical_min = NaN;
+[w,q] = measure_physiology_lags(args{:});
+verifyEqual(testCase,w.status(4),"unavailable")
+verifyEqual(testCase,q.status(q.channel=="M1"),"invalid range")
 end
 
 function testReportInvalidMetadataAndRateMismatch(testCase)
@@ -312,8 +433,8 @@ args{5}(2).physical_dimension = 'mV';
 args{5}(3).samples_in_record = 256;
 args{6}{4}(end) = [];
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase,w.status,repmat("unavailable",3,1))
-verifyEqual(testCase,quality.status(quality.channel=="M2"),"invalid units")
+verifyEqual(testCase,w.status,repmat("unavailable",4,1))
+verifyEqual(testCase,quality.status(quality.channel=="M2"),repmat("invalid units",2,1))
 verifyEqual(testCase,quality.status(quality.channel=="E2"),"invalid rate")
 verifyEqual(testCase,quality.status(quality.channel=="ECG II"),"length mismatch")
 verifyTrue(testCase,all(quality.status(quality.system=="HD")=="not checked"))
@@ -332,7 +453,7 @@ hd = args{2}.EEG.data;
 args{2}.EEG.data(4,:) = hd(5,:) + sin(2*pi*10*(0:size(hd,2)-1)/rate);
 args{6}{4} = sin(2*pi*10*(0:numel(args{6}{4})-1)/512);
 w = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, ["accepted"; "accepted"; "ambiguous"])
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "ambiguous"; "unavailable"])
 verifyGreaterThan(testCase, w.competitor(3), 0.9)
 end
 
@@ -350,18 +471,26 @@ function testMissingOrAmbiguousOptionalChannels(testCase)
 args = make_fixture(64, 66, 0.25, 0);
 args{2}.EEG.chanlocs(4).labels = 'unused';
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
-verifyEqual(testCase,quality.status(quality.channel=="Lm"),"missing")
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"; "unavailable"])
+verifyEqual(testCase,quality.status(quality.channel=="Lm"),repmat("missing",2,1))
+verifyEqual(testCase,quality.status(quality.channel=="M1"),"missing")
 args{2}.EEG.chanlocs(4).labels = 'Lm';
 args{5}(end+1) = args{5}(end);
 args{6}{end+1} = args{6}{end};
 [w, quality] = measure_physiology_lags(args{:});
-verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"])
+verifyEqual(testCase, w.status, ["accepted"; "accepted"; "unavailable"; "unavailable"])
 verifyEqual(testCase,quality.status(quality.channel=="ECG II"),"duplicate")
 args{7} = {'M2','VEOGL'};
 [w, quality] = measure_physiology_lags(args{:});
 verifyEqual(testCase,w.status(1),"unavailable")
 verifyEqual(testCase,nnz(quality.status=="same source"),2)
+end
+
+function args = with_mastoid(args)
+% The fixture's native Lm-Rm measures the fourth independent source.
+args{5}(5) = args{5}(2);
+args{5}(5).signal_labels = 'M1';
+args{6}{5} = args{6}{2}+reshape(args{6}{4}(1:2:end),[],1);
 end
 
 function args = make_fixture(trigger_rate, duration, delay, drift, intercept, trigger_drift)

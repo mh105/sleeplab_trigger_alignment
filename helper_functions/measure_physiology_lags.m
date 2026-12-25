@@ -9,12 +9,15 @@ function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input
 % and valid_range. The raw EEG and overrides are then unused.
 % CHANNEL_QUALITY gives one status per input, pair and window before
 % differencing. An "ok" input can still belong to a rejected comparison.
+% MASKED marks attempts to recover a bipolar EDF difference after a raw
+% voltage or clipping warning. RETAINED_FRACTION is the share of central
+% EDF samples available across all lags (zero for unmeasured windows).
 % USABLE_SEC restricts both passes to complete padded windows. Keep the
 % original trigger clock and window centers for a shortened interval.
 % A local drift probe may request 10 or 20 s windows. These supplement
 % the normal grid, never adding weight to recording-wide regression.
 
-edf_labels = {'E1','M2','E2','ECG II'};
+edf_labels = {'E1','M2','E2','ECG II','M1'};
 [edf_idx, edf_status] = unique_indices({signal_headers.signal_labels}, edf_labels);
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
 start_sec = (segment.edf_start_sample - 1) / edf_input.trigger_Fs;
@@ -25,7 +28,7 @@ if nargin < 8 || isempty(resampled)
     [~, rows] = ismember({'VEOGL','M2','Fp2'}, mapping(:,1));
     labels = [mapping(rows,2).', {'Lm','Rm'}];
     [hd_idx, hd_status] = unique_indices({eeg_input.EEG.chanlocs.labels}, labels);
-    hd_pairs = {[1 2], [1 3], [4 5]};
+    hd_pairs = {[1 2], [1 3], [4 5], [4 5]};
     data = eeg_input.EEG.data;
     first = segment.eeg_start_sample;
     [source_offset, hd_rate] = hd_sample_map(segment,duration);
@@ -33,7 +36,7 @@ if nargin < 8 || isempty(resampled)
 else
     labels = {'VEOGL','M2','Fp2','Lm-Rm'};
     [hd_idx, hd_status] = unique_indices(resampled.labels,labels);
-    hd_pairs = {[1 2], [1 3], 4};
+    hd_pairs = {[1 2], [1 3], 4, 4};
     data = resampled.data;
     first = 1;
     source_offset = 0;  % The delivered samples are already on the EDF grid.
@@ -64,14 +67,16 @@ if isfield(edf_input,'clinical_outages_sec')
     end
 end
 n = numel(centers);
-pairs = ["EOG_M2","EOG_bipolar","ECG"];
-edf_pairs = {[1 2], [1 3], 4};
-low = [4 4 5];
-min_r = [0.20 0.20 0.15];
-windows = table(repelem(centers,3,1), repmat(pairs(:),n,1), ...
-    nan(n*3,1), nan(n*3,1), nan(n*3,1), nan(n*3,1), ...
-    repmat("unavailable",n*3,1), 'VariableNames', ...
-    {'time_sec','pair','delay_sec','peak_r','competitor','nearby_peak','status'});
+pairs = physiology_pairs();
+edf_pairs = {[1 2], [1 3], 4, [5 2]};
+low = [4 4 5 4];
+min_r = [0.20 0.20 0.15 0.20];
+np = numel(pairs);
+windows = table(repelem(centers,np,1), repmat(pairs(:),n,1), ...
+    nan(n*np,1), nan(n*np,1), nan(n*np,1), nan(n*np,1), ...
+    repmat("unavailable",n*np,1),false(n*np,1),zeros(n*np,1), 'VariableNames', ...
+    {'time_sec','pair','delay_sec','peak_r','competitor','nearby_peak','status', ...
+    'masked','retained_fraction'});
 rates = nan(size(edf_idx));
 for c = find(edf_idx ~= 0)
     k = edf_idx(c);
@@ -81,13 +86,15 @@ for c = find(edf_idx ~= 0)
         edf_status(c) = "invalid rate";
     elseif ~strcmp(strtrim(signal_headers(k).physical_dimension),'uV')
         edf_status(c) = "invalid units";
+    elseif ~valid_range(signal_headers(k))
+        edf_status(c) = "invalid range";
     elseif k > numel(signals) || numel(signals{k}) ~= expected
         edf_status(c) = "length mismatch";
     end
 end
 
-quality = cell(3,1);
-for p = 1:3
+quality = cell(np,1);
+for p = 1:np
     h = hd_idx(hd_pairs{p});
     e = edf_idx(edf_pairs{p});
     hs = hd_status(hd_pairs{p});
@@ -115,8 +122,9 @@ for p = 1:3
     end
     [hsos,hgain] = band_filter(low(p),hd_rate);
     [esos,egain] = band_filter(low(p),rate);
+    hd_fir = [];
     for w = 1:n
-        row = 3*(w-1)+p;
+        row = np*(w-1)+p;
         inputs = (w-1)*count + (1:count);
         t = centers(w);
         % All indices below are zero-based until the actual array lookup.
@@ -134,32 +142,54 @@ for p = 1:3
             clinical(c,:) = double(signals{e(c)}(idx));
         end
         % Screen every input even when a different one has already failed.
-        status = [signal_status(hd); signal_status(clinical,signal_headers(e),p < 3)];
-        if any(status ~= "ok")
+        [edf_quality,rail] = signal_status(clinical,signal_headers(e),numel(e)==2);
+        status = [signal_status(hd); edf_quality];
+        recover = any(status ~= "ok");
+        if recover
             quality{p}.status(inputs) = status;
-            windows.status(row) = "bad signal";
-            continue
+            if numel(e)~=2 || ~all(ismember(status,["ok","clipped","high voltage"]))
+                windows.status(row) = "bad signal";
+                continue
+            end
         end
         x = hd(1,:);
         if numel(h) == 2
             x = x-hd(2,:);
         end
-        x = filtfilt(hsos,hgain,x);
         y = clinical(1,:);
         if numel(e) == 2
             y = y-clinical(2,:);
         end
-        y = filtfilt(esos,egain,y);
-        position = source_offset + ((t-half) + (0:window_sec*fs-1)/fs)*hd_rate - k0;
-        x = interp1(0:numel(x)-1,x,position,'linear');
-        y = y(1+3*rate : rate/fs : (window_sec+3)*rate);
-        x = normalize_window(x);
-        y = normalize_window(y);
-        if isempty(x) || isempty(y)
-            windows.status(row) = "flat difference";
-            continue
+        if recover
+            if isempty(hd_fir)
+                hd_fir = recovery_filter(hd_rate);
+                edf_fir = recovery_filter(rate);
+            end
+            windows.masked(row) = true;
+            position = source_offset + ((t-half) + ...
+                (-search_samples:window_sec*fs-1+search_samples)/fs)*hd_rate - k0;
+            [r,lags,retained,reason] = masked_lags(x,y,rail,hd_fir,edf_fir, ...
+                position,rate,fs,search_samples);
+            windows.retained_fraction(row) = retained;
+            if reason ~= "ok"
+                windows.status(row) = reason;
+                continue
+            end
+        else
+            windows.retained_fraction(row) = 1;
+            x = filtfilt(hsos,hgain,x);
+            y = filtfilt(esos,egain,y);
+            position = source_offset + ((t-half) + (0:window_sec*fs-1)/fs)*hd_rate - k0;
+            x = interp1(0:numel(x)-1,x,position,'linear');
+            y = y(1+3*rate : rate/fs : (window_sec+3)*rate);
+            x = normalize_window(x);
+            y = normalize_window(y);
+            if isempty(x) || isempty(y)
+                windows.status(row) = "flat difference";
+                continue
+            end
+            [r, lags] = xcorr(x,y,search_samples,'coeff');
         end
-        [r, lags] = xcorr(x,y,search_samples,'coeff');
         mag = abs(r);
         [peak,i] = max(mag);
         distance = abs(lags-lags(i))/fs;
@@ -215,7 +245,68 @@ function [sos,g] = band_filter(low,rate)
 [sos,g] = zp2sos(z,p,k);
 end
 
-function status = signal_status(x,headers,check_voltage)
+function b = recovery_filter(rate)
+% Centered FIR with at most 125 ms support on either side. Remove residual
+% DC gain from the short windowed bandpass so common offsets cannot leak.
+radius = floor(rate/8);
+taper = hamming(2*radius+1).';
+b = fir1(2*radius,[4 30]/(rate/2),taper);
+b = b - sum(b)*taper/sum(taper);
+end
+
+function [r,lags,fraction,reason] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius)
+% Keep the same EDF samples for every hypothesis. HD has an extra search
+% radius of context on each side, inside the existing 3 s of padding.
+r = [];
+lags = [];
+reason = "bad signal";
+guard = (numel(eb)-1)/2;
+clean = ~movmax(any(rail,1),[guard guard]);
+central = 1+3*rate:numel(y)-3*rate;
+native = clean(central);
+keep = native(1:rate/fs:end);
+fraction = mean(keep);
+if fraction < 0.5 || mean(abs(y(central(native))) >= 1000) > 0.02
+    return
+end
+
+% Filter the difference on its original clock. The support mask excludes
+% every output influenced by either rail, including skipped native phases.
+x = conv(x,hb,'same');
+y = conv(y,eb,'same');
+x = normalize_window(interp1(0:numel(x)-1,x,position,'linear'));
+y = y(central(1:rate/fs:end));
+y = normalize_window(y(keep));
+reason = "flat difference";
+if isempty(x) || isempty(y)
+    return
+end
+
+% Compute Pearson r on the retained samples at each lag. Leave holes in
+% their original positions. Only the HD mean and energy vary with lag.
+mask = [zeros(1,radius) double(keep) zeros(1,radius)];
+fixed = zeros(size(mask));
+fixed(mask==1) = y;
+sx = xcorr(x,mask,radius);
+sxx = xcorr(x.^2,mask,radius);
+energy = sxx - sx.^2/numel(y);
+if any(energy < (numel(y)-1)*1e-12)
+    return
+end
+[xy,lags] = xcorr(x,fixed,radius);
+r = xy./sqrt(energy*sum(y.^2));
+reason = "ok";
+end
+
+function valid = valid_range(h)
+valid = all(isfield(h,{'physical_min','physical_max','digital_min','digital_max'}));
+if ~valid, return, end
+limits = [h.physical_min h.physical_max h.digital_min h.digital_max];
+valid = numel(limits)==4 && all(isfinite(limits)) && ...
+    h.physical_min < h.physical_max && h.digital_min < h.digital_max;
+end
+
+function [status,rail] = signal_status(x,headers,check_voltage)
 % Large DC bias on HD electrodes alone does not indicate clipping.
 % Report the most specific failure for each channel separately.
 status = repmat("ok",size(x,1),1);
@@ -226,7 +317,8 @@ if nargin > 1
     lo = [headers.physical_min].';
     hi = [headers.physical_max].';
     step = (hi-lo) ./ ([headers.digital_max].'-[headers.digital_min].');
-    status(any(x <= lo+1.1*step | x >= hi-1.1*step,2)) = "clipped";
+    rail = x <= lo+1.1*step | x >= hi-1.1*step;
+    status(any(rail,2)) = "clipped";
 end
 status(mean(diff(x,1,2)==0,2) > 0.2) = "flat";
 status(any(~isfinite(x),2)) = "nonfinite";
