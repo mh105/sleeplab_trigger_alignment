@@ -9,6 +9,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Apply one physiological correction (including locally verified rate
 % changes when present) over elapsed EDF time, preserving
 % the separate trigger clocks and sample bounds across amplifier breaks.
+% A supported change through the last trigger can require one additional
+% linear change, checked separately within its own time interval.
 % Prefer native Lm-Rm vs EDF M1-M2 and test every available comparison.
 % An uncorroborated correction stops for review before output substitution.
 % A synchronized clinical flatline can qualify for a verified offset
@@ -283,14 +285,49 @@ recording_fit = [];
 regions = table();
 ecg_checks = table();
 failure = [];
-candidates = detect_drift_zones(pooled,polarities,restarts);
+% A sustained rate change generates many apparent local contrasts. Resolve
+% it once, then screen the remaining lags for distinct temporary changes.
+terminal = [];
+screen = pooled;
+if trigger_mode=="continuous" && clock.usable_sec(2)==clock.duration_sec
+    s = n_segments;
+    limits = clinical_interval(usable_intervals(s,:),clock,s,clock.duration_sec);
+    proposal = detect_terminal_drift(measurements{s},limits,polarities(s));
+    if ~isempty(proposal)
+        fprintf('  Testing sustained %s drift through recording end near %.2f min in segment %d.\n', ...
+            proposal.pair,proposal.clock.zones(1)/60,s)
+        measure = @(width) measure_physiology_lags(matched_segments(s,:),eeg_input, ...
+            edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[], ...
+            proposal.interval_sec,width);
+        [terminal,failure] = refine_terminal_drift(proposal,measure(10),measure(20),polarities(s));
+        if ~isempty(terminal)
+            terminal.segment = s;
+            report_terminal(terminal)
+            if isempty(failure)
+                inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',terminal.zones);
+                last = screen.segment==s;
+                screen.delay_sec(last) = screen.delay_sec(last)-physiology_delay(inc,screen.local_sec(last));
+            end
+        end
+        clear measure
+    end
+end
+candidates = detect_drift_zones(screen,polarities,restarts);
 probes = {};
-while ~isempty(candidates)
+while ~isempty(candidates) && isempty(failure)
     % Probe all modalities together for one signed change. Candidate times
     % are pooled, but signal extraction is always local to a true segment.
     s = candidates.segment(1);
     % Do not merge candidate groups or remeasure across a clinical outage.
     limits = clinical_interval(usable_intervals(s,:),clock,s,candidates.center_sec(1));
+    if ~isempty(terminal) && terminal.segment==s
+        limits(2) = min(limits(2),terminal.edges(1));
+        if candidates.center_sec(1)>=clock.start_sec(s)+limits(2)
+            failure = MException('fit_physiology_alignment:UnresolvedChange', ...
+                'Additional timing contrast after terminal correction at %.2f s.',candidates.center_sec(1));
+            break
+        end
+    end
     same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
         sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1)) & ...
         candidates.center_sec<=clock.start_sec(s)+limits(2);
@@ -347,9 +384,12 @@ while ~isempty(candidates)
     end
 end
 try
-    [recording_fit,probes,failure,restart_checks] = fit_recording_drift(pooled,clock,probes,trigger_mode);
-    if ~isempty(restart_checks)
-        writetable(restart_checks,[recording_base '_restarts.csv'])
+    if isempty(failure)
+        [recording_fit,probes,failure,restart_checks] = ...
+            fit_recording_drift(pooled,clock,probes,trigger_mode,terminal);
+        if ~isempty(restart_checks)
+            writetable(restart_checks,[recording_base '_restarts.csv'])
+        end
     end
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:')
@@ -378,6 +418,14 @@ if ~isempty(recording_fit)
     [regions,failure,ecg_checks] = physiology_region_checks(pooled,recording_fit,n_segments);
     if ~isempty(ecg_checks)
         writetable(ecg_checks,[recording_base '_ecg_checks.csv'])
+    end
+    if isempty(failure) && ~isempty(terminal)
+        predicted = terminal.before;
+        predicted.delay_sec = predicted.delay_sec-physiology_delay(correction(end),predicted.time_sec);
+        [terminal.validation,failure] = verify_terminal_drift(terminal.before,predicted, ...
+            terminal.edges,terminal.width_sec,terminal.pair,terminal.witnesses);
+        writetable(terminal.validation,[recording_base '_terminal.csv'])
+        disp(terminal.validation,false)
     end
     if isempty(failure) && recording_fit.review_required
         failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
@@ -437,7 +485,12 @@ if ~isempty(failure)
     range_report.timing_error(:) = string(failure.identifier);
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes','ecg_checks')
+save([recording_base '.mat'],'recording_fit','clock','regions','failure','usable_intervals','probes','terminal','ecg_checks')
+if ~isempty(terminal)
+    h = plot_terminal_drift(terminal,failure);
+    figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+        subject_code,4,'6_terminal_drift');
+end
 for k = 1:numel(probes)
     probe = probes{k};
     timing = [];
@@ -464,6 +517,10 @@ mark_step_done(4);
 % Mastoid and ECG, including local probes without regular accepted windows.
 include_cardiac = any(ismember(pooled.pair,["ECG","Mastoid"]) & pooled.status=="accepted") || ...
     any(cellfun(@(p) p.status=="accepted" && ismember(p.pair,["ECG","Mastoid"]),probes));
+if ~isempty(terminal)
+    include_cardiac = include_cardiac || ismember(terminal.pair,["ECG","Mastoid"]) || ...
+        any(arrayfun(@(w) ismember(w.pair,["ECG","Mastoid"]),terminal.witnesses));
+end
 [eeg_segment_data,resampling_names] = truncate_eeg_segments(matched_segments, ...
     eeg_input,aligned_eeg_channel_names,channel_overrides,include_cardiac);
 mark_step_done(5);
@@ -503,7 +560,22 @@ for s = 1:n_segments
             probes{k}.("after"+width) = filter_ecg_polarity(fine,polarities(s));
         end
     end
-    for j = 1:size(recording_fit.zones,1)
+    if ~isempty(terminal) && terminal.segment==s
+        fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
+            signalHeader_all,signalCell_all,{},delivered,terminal.interval_sec,terminal.width_sec);
+        terminal.delivered = filter_ecg_polarity(fine,polarities(s));
+        [terminal.verification,zone_issue,terminal.confirmed] = verify_terminal_drift( ...
+            terminal.before,terminal.delivered,terminal.edges,terminal.width_sec, ...
+            terminal.pair,terminal.witnesses,terminal.validation);
+        fprintf('  Terminal drift delivery, segment %d.\n',s)
+        disp(terminal.verification,false)
+        writetable(terminal.verification,[recording_base '_terminal_delivery.csv'])
+        h = plot_terminal_drift(terminal,zone_issue);
+        figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
+            subject_code,6,'terminal_drift_delivery');
+        if isempty(zone_failure), zone_failure = zone_issue; end
+    end
+    for j = 1:numel(recording_fit.zone_probes)
         k = recording_fit.zone_probes(j);
         probe = probes{k};
         if probe.candidate.segment~=s, continue, end
@@ -602,7 +674,7 @@ for s = 1:n_segments
     save([report_base{s} '.mat'],'segment_delivery','physiology_status','-append')
 end
 writetable(range_report,range_file)
-save([recording_base '.mat'],'delivery','delivered_regions','delivered_restarts','failure','probes', ...
+save([recording_base '.mat'],'delivery','delivered_regions','delivered_restarts','failure','probes','terminal', ...
     'delivered_ecg_checks','-append')
 h = plot_recording_physiology(pooled,recording_fit,range_report,confirmed,failure,delivered_ecg_checks);
 figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
@@ -662,6 +734,26 @@ for j=1:height(report)
     h = plot_auxiliary_alignment(row,windows,fit,confirmed);
     cleanup{j} = save_and_track_alignment_figure(h,directory,subject,4,sprintf('3_auxiliary%02d',j));
 end
+end
+
+function report_terminal(p)
+fprintf(['  Terminal %s, segment %d, %.0f s windows. Initial p95 %.2f ms, ' ...
+    'spread %.2f ms. %s.\n'],p.pair,p.segment,p.width_sec, ...
+    1000*p.initial.p95_sec,1000*p.initial.spread_sec,p.initial.reason)
+if ~isempty(p.secondary)
+    r = p.secondary;
+    fprintf(['  Secondary drift %.2f to %.2f min, %+.2f ms. Held-out p95 %.2f ms, ' ...
+        'spread %.2f ms, largest slope deviation %.1f%% across %d blocks. %s.\n'], ...
+        r.zone(1:2)/60,1000*r.zone(3),1000*r.p95_sec,1000*r.spread_sec, ...
+        100*r.slope_deviation,r.n_blocks,r.reason)
+    for j = 1:numel(p.witnesses)
+        w = p.witnesses(j);
+        fprintf('    Corroborating %s, change %+.2f ms, fixed bias %+.2f ms.\n', ...
+            w.pair,w.fit.zone(3)*1000,w.bias_sec*1000)
+    end
+end
+fprintf('  First level %.2f to %.2f min, held-out p95 %.2f ms, spread %.2f ms. %s.\n', ...
+    p.edges([1 end])/60,1000*p.first.p95_sec,1000*p.first.spread_sec,p.first.reason)
 end
 
 function limits = clinical_interval(limits,clock,s,center)

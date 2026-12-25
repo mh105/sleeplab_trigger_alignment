@@ -35,8 +35,9 @@ HD `Lm − Rm` against the original EDF `M1 − M2`. Automatic alignment needs
 corroboration. An ECG-only fit stops for review at any offset.
 It uses a shared drift and an initial offset. A simultaneous clinical EDF
 flatline can qualify for a verified offset change even if no trigger is lost.
-Mastoid, EOG or ECG timing can also establish temporary increases or
-decreases in drift. Each change requires fine local evidence and a check
+Mastoid, EOG or ECG timing can also establish temporary changes in drift
+or a rate change that persists to the last paired trigger. Each change
+requires fine local evidence and a check
 on the resampled signals. The public arguments stay the same.
 Each segment keeps its own trigger clock, even when amplifier restarts split
 the night. When the EDF auxiliary inputs alone drop out, the pipeline can
@@ -833,7 +834,8 @@ the outage the offset changed. Leading mode has no such correction.
 Both sums are empty for ordinary recordings. Each row of `recording_fit.zones`
 contains a start, end and signed extra delay in seconds. Its contribution
 increases or decreases linearly between the two times and persists through
-later segments. The ordinary slope resumes at the end. These boundaries
+later segments. The ordinary slope resumes after an isolated temporary
+change. Adjacent rows can describe successive rates. These boundaries
 never split a recording or cause padding.
 
 1. [Detect candidates](helper_functions/detect_drift_zones.m) separately
@@ -890,6 +892,46 @@ never split a recording or cause padding.
    and with the predicted boundary delays within 15 ms. Check the remaining
    ordinary intervals for residual trends above 15 ms where supported.
    Local observations never add votes to the recording-wide bins.
+
+#### Drift that persists to the end of the recording
+
+In continuous mode the pipeline [screens the last uninterrupted clinical
+interval](helper_functions/detect_terminal_drift.m) before looking for
+temporary changes. A shortened final usable range cannot establish drift
+through the last trigger. The screen looks for a sustained change between
+early and late rates when one line misses the 15 ms absolute p95 or 10 ms
+late median target. A proposal alone cannot authorize a correction.
+
+The [terminal fit](helper_functions/fit_terminal_drift.m) compares a
+continuous slope change with a jump and a line. It requires measurements
+on both sides of the onset and near the last trigger. It holds the right
+endpoint fixed and keeps the first-level rate consistency, 5 ms prediction
+spread and 15 ms held-out p95 requirements. The [refinement
+pass](helper_functions/refine_terminal_drift.m) uses the 10 s grid to
+localize the onset when supported and prefers 20 s measurements for
+assessing sustained rates. The regular grid determines the provisional
+slopes.
+
+Only a supported first change with excessive residual error or prediction
+spread triggers [one additional fit](helper_functions/fit_residual_drift.m).
+It fits a signed linear increment to the residual delays. The new slope
+can continue to the last trigger or return to the first accelerated or
+decelerated rate. The accumulated delay persists. The correction remains
+continuous and is applied once during resampling.
+
+* Keep the first correction fixed. Divide the secondary interval into up
+  to twelve contiguous blocks. Hold out each occupied interior block, exclude
+  overlapping windows and padding, and re-estimate the extra slope and its
+  boundaries. Surrounding measurements anchor the fit.
+* Require the same sign and at most 50% deviation from the original extra
+  slope in every refit. Only the secondary fit uses this rule in place of
+  the five local rates and allows 10 ms prediction spread. Its held-out
+  absolute p95 must stay within 15 ms and it must outperform a step and
+  no extra correction.
+* Subtract the proposed extra change and repeat the original first-level
+  validation. These tests are conditional on the other correction.
+  The recording-wide fit still holds out tenths with validated increments
+  fixed. An unresolved additional contrast stops export.
 
 #### Position and movement during a possible rate change
 
@@ -1105,6 +1147,7 @@ recording-wide results.
 | `_delivered.csv` | Remeasured windows, with newly accepted or sign-inconsistent peaks excluded from confirmation |
 | `_delivered_interruptions.csv` | Leading-mode projection checks repeated on the confirmed waveform measurements |
 | `_zoneNN_delivery.csv` | Counts, medians, absolute p95 and status for each local delivery check |
+| `_terminal.csv`, `_terminal_delivery.csv` | Terminal and secondary checks before and after resampling, including the source and fixed bias used per region |
 
 The recording MAT file includes `probes` with segment-local observations,
 rejected measurements, comparison models and boundary sensitivity ranges.
@@ -1123,6 +1166,13 @@ triple from the same eligible measurements if a window fails confirmation.
 `step6_drift_zoneNN_delivery.png` compares an applied correction with the
 remeasured signal. The diagnostic time axis starts at the segment's first
 matched pulse. `recording_fit.zones` uses recording-wide EDF time.
+
+For a change through the last trigger, the MAT file stores `terminal`
+with the initial and revalidated fits, optional secondary fit, original
+measurements, corroborating comparisons and delivery results.
+`step4_6_terminal_drift.png` and `step6_terminal_drift_delivery.png`
+show the timing model, the residuals after the first correction and the
+remeasured delays when available.
 
 For an isolated auxiliary outage, `_auxiliary_candidates.csv` records the
 flatline and original run numbers. `_auxiliary.mat` preserves the original
@@ -1338,13 +1388,27 @@ from its expected residual must be at most 15 ms. This checks preservation
 of any observed lead bias. A required partial comparison or the EOG
 evidence used to resolve an ECG disagreement must survive delivery.
 
-For every applied change, [verify local delivery](helper_functions/verify_drift_zone.m)
+For an isolated temporary change, [verify local delivery](helper_functions/verify_drift_zone.m)
 using the same pair, time scale and polarity. Verify the two-minute flanks,
 both boundary neighborhoods and the interior separately. Each requires
 80% confirmation, absolute p95 at most 15 ms and absolute median at most
 10 ms. The median residual must change by at most 5 ms between flanks.
 An unsupported or failed local check stops export even if the full-night
 95th percentile passes.
+
+[Terminal verification](helper_functions/verify_terminal_drift.m) replaces
+the return boundary and following flank with a one-sided check of the final
+four minutes. Require at least three matched measurements, including one
+in the final two minutes. The primary comparison must verify the first
+onset, the interiors and the tail.
+
+Only missing secondary boundary or flank evidence can use another pair.
+That pair must recover the incremental change independently, agree within
+5 ms at every knot and have a fixed bias within 15 ms. Subtract that bias
+only for verification. A pair used to compare flanks must verify both.
+Repeat the checks using the same original sources, times, polarities and
+biases after resampling. A disagreement, missing required evidence or
+failed residual check blocks export.
 
 ### 7. Concatenate segments and zero-fill the EDF timeline
 

@@ -1,4 +1,4 @@
-function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode)
+function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode,terminal)
 %FIT_RECORDING_DRIFT Reconcile measured changes with one ordinary EDF drift.
 % Each probe belongs to one segment. Boundaries are local to that segment.
 % The recording fit uses only the original, evenly spaced measurements.
@@ -17,6 +17,18 @@ for k = 1:numel(probes)
         selected(end+1) = k; %#ok<AGROW>
         zones(end+1,:) = p.fit.zone+[clock.start_sec(s) clock.start_sec(s) 0]; %#ok<AGROW>
     end
+end
+% Terminal pieces are already continuous and validated together. They
+% have no following ordinary flank for the alternating amplitude update.
+if nargin>=5 && ~isempty(terminal)
+    origin = clock.start_sec(end);
+    assert(trigger_mode=="continuous" && terminal.status=="accepted" && ...
+        terminal.segment==numel(clock.start_sec) && ...
+        origin+terminal.edges(end)==clock.duration_sec && ...
+        all(zones(:,2)<=origin+terminal.edges(1)), ...
+        'fit_physiology_alignment:InvalidTerminalDrift', ...
+        'Terminal drift requires a distinct, supported final interval.')
+    zones = [zones;terminal.zones+[origin origin 0]];
 end
 if isfield(clock,'restarts') && ~isempty(clock.restarts)
     r = clock.restarts;
@@ -38,10 +50,18 @@ if isfield(clock,'restarts') && ~isempty(clock.restarts)
         'A clinical restart must lie inside one continuous trigger segment or separate two adjacent ones.')
 end
 fit = fit_clock(windows,clock,zones);
-if ~isempty(selected)
+if ~isempty(zones)
     fit = reconcile_zones(fit,windows,clock,probes,selected,zones);
 end
+fit.zone_probes = selected;
 if nargin>=4, fit.trigger_mode = string(trigger_mode); end
+if nargin>=5 && ~isempty(terminal)
+    times = terminal.edges;
+    if max(abs(physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times)))>.015
+        error('fit_physiology_alignment:LocalDisagreement', ...
+            'Terminal drift disagrees with the common correction by more than 15 ms.')
+    end
+end
 % Test unresolved small contrasts against the final common clock, including
 % any supported changes elsewhere. Delivery is checked again in Step 6.
 [probes,issue] = verify_retained_drift(probes,windows,fit);
@@ -90,6 +110,7 @@ function fit = reconcile_zones(fit,windows,clock,probes,selected,zones)
 % ordinary slope from the ten bins and robust changes between flanks with
 % that slope removed. Dense beats estimate increments, never bin weights.
 for pass = 1:5
+    if isempty(selected), break, end
     previous = zones(:,3);
     for j = 1:numel(selected)
         p = probes{selected(j)};
@@ -115,7 +136,6 @@ for pass = 1:5
         error('fit_physiology_alignment:UnstableZones','Zone amplitudes did not stabilize within 0.1 ms.')
     end
 end
-fit.zone_probes = selected;
 % Check the common clock against the local predictions at both boundaries.
 % Also check independent stretches between changes for residual trends.
 for j = 1:numel(selected)
