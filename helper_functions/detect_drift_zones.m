@@ -20,10 +20,14 @@ if nargin>=3 && ~isempty(restarts)
     end
 end
 groups = unique([windows.segment(good) interval(good)],'rows');
+[names,priority] = physiology_pairs();
 for g = 1:size(groups,1)
     s = groups(g,1);
     part = windows(good & windows.segment==s & interval==groups(g,2),:);
-    for pair = unique(part.pair)'
+    % Scan every pair separately. Break ties at identical centers in the
+    % same order used for refinement, keeping all proposals for review.
+    pairs = names(priority);
+    for pair = pairs(ismember(pairs,part.pair))
         w = sortrows(part(part.pair==pair,:),'time_sec');
         if pair=="ECG" && ~isempty(polarities)
             if polarities(s)==0, continue, end

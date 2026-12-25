@@ -110,6 +110,24 @@ eye.status(11:16) = "weak";
 verifyEmpty(testCase,issue)
 end
 
+function testMastoidReferenceAndSecondaryVeto(testCase)
+[ecg,fit,after] = fixture();
+mastoid = ecg;
+mastoid.pair(:) = "Mastoid";
+delivered = after;
+delivered.pair(:) = "Mastoid";
+fit.reference = "Mastoid";
+r = verify_edf_restarts([ecg;mastoid],fit,[after;delivered]);
+verifyEqual(testCase,r.status,"verified")
+verifyEqual(testCase,r.reference,"Mastoid")
+verifyEqual(testCase,[r.matched_before r.matched_after],[10 10])
+fit.reference = "ECG";
+delivered.delay_sec(11:end) = .040;
+[r,issue] = verify_edf_restarts([ecg;mastoid],fit,[after;delivered]);
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:RestartEvidence')
+verifyEqual(testCase,r.conflict_pair,"Mastoid")
+end
+
 function testCheckEveryRestart(testCase)
 [w,fit] = fixture();
 z = w;

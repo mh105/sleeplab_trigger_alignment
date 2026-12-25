@@ -17,6 +17,13 @@ summary = table(region,start_sec,end_sec,zeros(5,1),zeros(5,1), ...
     'VariableNames',{'region','start_sec','end_sec','tested','matched', ...
     'median_sec','p95_abs_sec','status'});
 
+% Window centers coincide across pairs. Even a matching sign and time on
+% another lead cannot verify the selected pair. QRS tables have no pair.
+if ismember('pair',before.Properties.VariableNames) && ~isempty(before)
+    assert(all(before.pair==before.pair(1)) && ismember('pair',after.Properties.VariableNames), ...
+        'verify_drift_zone:InvalidPair','Expected one labeled comparison before and after resampling.')
+    after = after(after.pair==before.pair(1),:);
+end
 % Match the very same EDF fiducial, allowing for sub-sample peak refinement.
 % Rejected beats, new peaks, duplicate times and sign reversals cannot add
 % support. Each delivered observation may be used only once.

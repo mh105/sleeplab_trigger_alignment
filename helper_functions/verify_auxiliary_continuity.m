@@ -38,7 +38,10 @@ else
     residual = before.delay_sec-physiology_delay(timing,t);
 end
 matched = matched & isfinite(residual);
-pairs = unique([string(timing.reference);before.pair],'stable');
+% Check the recording reference first. When it lacks local support,
+% report the highest-priority corroborating pair and still test the rest.
+[names,priority] = physiology_pairs();
+pairs = unique([string(timing.reference);names(priority).';before.pair],'stable');
 starts = outages.gap_start_sec;
 stops = outages.gap_end_sec;
 if isfield(timing,'restarts') && ~isempty(timing.restarts)

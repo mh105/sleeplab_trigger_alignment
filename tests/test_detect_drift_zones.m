@@ -36,6 +36,21 @@ b.delay_sec = b.delay_sec-.01;
 verifyEmpty(testCase,detect_drift_zones([w;b]))
 end
 
+function testMastoidCanProposeIndependentlyOfEcgPolarity(testCase)
+w = sample();
+w.peak_r = -ones(height(w),1);
+w.delay_sec = w.delay_sec + .048*min(1,max(0,(w.time_sec-3000)/320));
+eye = w;
+eye.pair(:) = "EOG_M2";
+mastoid = w;
+mastoid.pair(:) = "Mastoid";
+% An undecided ECG vote must not suppress the mastoid comparison, even
+% though both use Lm-Rm. Retain all corroborating proposals at this center.
+c = detect_drift_zones([w;eye;mastoid],0);
+verifyEqual(testCase,c.pair,["Mastoid";"EOG_M2"])
+verifyEqual(testCase,c.contrast_sec,[.048;.048],'AbsTol',.003)
+end
+
 function testUndecidedPolarityCannotProposeChanges(testCase)
 % A 41:13 split between opposite peaks can mimic two changes in delay.
 w = sample();

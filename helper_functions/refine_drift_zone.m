@@ -18,8 +18,8 @@ for width = [10 20]
     end
     probe.("windows"+width) = filter_ecg_polarity(w,polarity);
 end
-% Use a fixed lag throughout. An EOG-based candidate may have no usable
-% contemporaneous ECG, or the same latencies but a different channel bias.
+% A mastoid or EOG candidate may have a different fixed delay from ECG.
+% Center the QRS search on local ECG when possible and hold it fixed.
 w = probe.windows20;
 ecg = w.pair=="ECG" & w.status=="accepted";
 lag = candidate.lag_sec;

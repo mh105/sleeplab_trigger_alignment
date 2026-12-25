@@ -17,6 +17,53 @@ verifyEqual(testCase,p.fit.zone(3),-.040,'AbsTol',.0002)
 verifyEmpty(testCase,p.corroborating_pairs)
 end
 
+function testMastoidPreferredEvenWhenEyeProposedChange(testCase)
+p = example();
+for width = [10 20]
+    eye = p.("windows"+width);
+    mastoid = eye;
+    mastoid.pair(:) = "Mastoid";
+    mastoid.peak_r(:) = -.7;
+    mastoid.delay_sec = mastoid.delay_sec+.007;
+    p.("windows"+width) = [eye;mastoid];
+end
+p = select_drift_evidence(p);
+verifyEqual(testCase,p.status,"accepted",p.reason)
+verifyEqual(testCase,p.pair,"Mastoid")
+verifyEqual(testCase,p.width_sec,10)
+verifyEqual(testCase,p.corroborating_pairs,"EOG_M2")
+verifyTrue(testCase,all(p.before.pair=="Mastoid"))
+% The preferred pair cannot overrule a well-supported contradictory shape.
+p.windows10.delay_sec(p.windows10.pair=="EOG_M2") = .32;
+p = select_drift_evidence(p);
+verifyEqual(testCase,p.status,"review")
+verifyFalse(testCase,p.allow_retention)
+end
+
+function testQrsPrecisionBeforeBipolarAndLongerEcgWindows(testCase)
+p = example();
+p.candidate.pair = "Mastoid";
+for width = [10 20]
+    w = p.("windows"+width);
+    w.pair(:) = "EOG_bipolar";
+    ecg = w;
+    ecg.pair(:) = "ECG";
+    mastoid = w;
+    mastoid.pair(:) = "Mastoid";
+    mastoid.status(:) = "bad signal";
+    p.("windows"+width) = [w;ecg;mastoid];
+end
+t = (1:2:959)';
+y = .32+1e-5*t-.04*max(0,min(1,(t-330)/300));
+p.beats = table(t,y,repmat("accepted",size(t)),ones(size(t)), ...
+    'VariableNames',{'time_sec','delay_sec','status','peak_r'});
+p = select_drift_evidence(p);
+verifyEqual(testCase,p.status,"accepted",p.reason)
+verifyEqual(testCase,p.pair,"ECG")
+verifyEqual(testCase,p.width_sec,.25)
+verifyEqual(testCase,p.corroborating_pairs,"EOG_bipolar")
+end
+
 function testDifferentPairWithFixedBiasCorroboratesOnlyOnce(testCase)
 p = example();
 for width = [10 20]
@@ -48,8 +95,9 @@ w = p.windows10(1:4:end,:);
 w.pair(:) = "EOG_bipolar";
 p.windows10 = [p.windows10;w];
 p = select_drift_evidence(p);
-verifyTrue(testCase,p.models(3).corroboration_only,p.models(3).reason)
-verifyEqual(testCase,p.models(3).status,"review")
+model = p.models(p.pairs=="EOG_bipolar" & p.widths==10);
+verifyTrue(testCase,model.corroboration_only,model.reason)
+verifyEqual(testCase,model.status,"review")
 verifyEqual(testCase,p.status,"accepted",p.reason)
 verifyEqual(testCase,p.corroborating_pairs,"EOG_bipolar")
 end

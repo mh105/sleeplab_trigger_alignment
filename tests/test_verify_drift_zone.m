@@ -46,6 +46,18 @@ verifyError(testCase,@()verify_drift_zone(before,after,zone,.25), ...
     'verify_drift_zone:InsufficientEvidence')
 end
 
+function testMastoidNeedsItsOwnRemeasuredWindows(testCase)
+[before,after,zone] = fixture(10,300,.048);
+before.pair = repmat("Mastoid",height(before),1);
+after.pair = before.pair;
+[~,failure] = verify_drift_zone(before,after,zone,10);
+verifyEmpty(testCase,failure)
+% Equal delays and signs from the other Lm-Rm comparison do not count.
+after.pair(after.time_sec>300 & after.time_sec<600) = "ECG";
+[~,failure] = verify_drift_zone(before,after,zone,10);
+verifyEqual(testCase,failure.identifier,'verify_drift_zone:InsufficientEvidence')
+end
+
 function testRequireSameTimesAndPolarity(testCase)
 [before,after,zone] = fixture(1,60,.05);
 changed = after;

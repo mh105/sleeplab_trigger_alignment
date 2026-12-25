@@ -1,10 +1,11 @@
 function probe = select_drift_evidence(probe)
 %SELECT_DRIFT_EVIDENCE Resolve one local change without averaging modalities.
-% Individual QRS measurements have the finest support. Prefer the shorter
-% windows when both lengths support the same change. If an apparently
-% instantaneous change is unresolved, it cannot authorize a correction.
-pairs = ["ECG","EOG_M2","EOG_bipolar","ECG","EOG_M2","EOG_bipolar","ECG"];
-widths = [0.25 10 10 10 20 20 20];
+% Use the recording-wide pair preference among locally supported changes.
+% For each pair try the finest resolution first, including individual QRS
+% for ECG. All other measurements can still contradict the selected model.
+[names,priority] = physiology_pairs();
+pairs = ["ECG" names names];
+widths = [0.25 10*ones(size(names)) 20*ones(size(names))];
 measurements = cell(size(pairs));
 results = cell(size(pairs));
 for i = 1:numel(pairs)
@@ -37,7 +38,10 @@ probe.models = models;
 probe.widths = widths;
 probe.pairs = pairs;
 status = [models.status];
-idx = find(status=="accepted",1);
+for preferred = names(priority)
+    idx = find(pairs==preferred & status=="accepted",1);
+    if ~isempty(idx), break, end
+end
 if isempty(idx)
     % If every informative measurement of the proposing pair is ordinary
     % drift, retain the original path. Insufficient local data never votes.
@@ -71,7 +75,9 @@ end
 for i = 1:numel(models)
     if i==idx, continue, end
     other = models(i);
-    independent = pairs(i)~=probe.pair;
+    % Different pairs may share a source (Mastoid and ECG both use Lm-Rm).
+    % Record corroboration by pair, counting each at most once.
+    different_pair = pairs(i)~=probe.pair;
     supports = false;
     if other.status=="accepted" || (probe.status=="accepted" && other.corroboration_only)
         % Compare corrections at every change in slope. Small pair-specific
@@ -88,7 +94,7 @@ for i = 1:numel(models)
         y = w.delay_sec(use);
         if isempty(t), continue, end
         % A comparison that switches polarity cannot corroborate a ramp.
-        if independent && abs(mean(sign(w.peak_r(use))))<0.8, continue, end
+        if different_pair && abs(mean(sign(w.peak_r(use))))<0.8, continue, end
         % Test any conflicting comparison with real support on both sides.
         % A short window grid can be too sparse to fit a second slope.
         if probe.status=="accepted"
@@ -111,7 +117,7 @@ for i = 1:numel(models)
                 abs(other.step(2))>=0.005 && widths(i)<=probe.width_sec;
             conflict = conflict || unresolved || ...
                 (probe.status=="accepted" && other.status=="linear" && abs(z(3))>0.005);
-            if probe.status=="accepted" && independent
+            if probe.status=="accepted" && different_pair
                 % A different pair can resolve the change even if it cannot
                 % estimate both knots itself. Compare its observed rise at
                 % the proposed knots, allowing a fixed pair-specific offset.
@@ -131,7 +137,7 @@ for i = 1:numel(models)
             " (" + widths(i) + " s)";
         return
     end
-    if independent && supports
+    if different_pair && supports
         probe.corroborating_pairs = unique([probe.corroborating_pairs; pairs(i)],'stable');
     end
 end

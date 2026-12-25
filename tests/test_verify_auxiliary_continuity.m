@@ -99,6 +99,28 @@ verifyError(testCase,@()verify_auxiliary_continuity(w,fit,g,after), ...
     'verify_auxiliary_continuity:WindowMismatch')
 end
 
+function testMastoidCorroboratesWhenReferenceIsLocallyAbsent(testCase)
+[eye,fit,g,after] = fixture();
+eye.status(:) = "weak";
+ecg = after;
+ecg.pair(:) = "ECG";
+mastoid = after;
+mastoid.pair(:) = "Mastoid";
+mastoid.peak_r(:) = -1;
+delivered = [eye;ecg;mastoid];
+before = delivered;
+before.delay_sec = before.delay_sec+physiology_delay(fit,before.time_sec);
+r = verify_auxiliary_continuity(before,fit,g,delivered);
+verifyEqual(testCase,r.checked_pair,"Mastoid")
+verifyEqual(testCase,r.corroborating_pairs,"Mastoid, ECG")
+% Keep testing other pairs even if the highest-priority one agrees.
+bad = delivered.pair=="ECG" & delivered.time_sec>=g.gap_end_sec;
+delivered.delay_sec(bad) = .040;
+[r,issue] = verify_auxiliary_continuity(before,fit,g,delivered);
+verifyEqual(testCase,issue.identifier,'verify_auxiliary_continuity:InconsistentTiming')
+verifyEqual(testCase,r.conflict_pair,"ECG")
+end
+
 function testDoNotBorrowAcrossAnotherOutage(testCase)
 [w,fit,g] = fixture();
 next = g;

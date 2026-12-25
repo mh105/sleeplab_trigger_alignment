@@ -140,6 +140,25 @@ verifyEmpty(testCase,issue)
 verifyEqual(testCase,o{1}.retention.gap.max_spacing_sec,120)
 end
 
+function testMastoidShortGapUsesSamePairOnDelivery(testCase)
+[p,w,~,fit,a] = gap_fixture();
+w.pair(:) = "Mastoid";
+a.pair(:) = "Mastoid";
+p{1}.candidate.pair = "Mastoid";
+p{1}.polarity = 0; % The ECG vote has no bearing on a mastoid proposal.
+for field = ["windows10" "windows20" "after10" "after20"]
+    p{1}.(field).pair(:) = "Mastoid";
+end
+[p,issue] = verify_retained_drift(p,w,fit);
+verifyEmpty(testCase,issue)
+[out,issue] = verify_retained_drift(p,w,fit,a);
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,out{1}.retention_delivery.pair,"Mastoid")
+p{1}.after20.pair(:) = "ECG";
+verifyError(testCase,@()verify_retained_drift(p,w,fit,a), ...
+    'verify_retained_drift:WindowMismatch')
+end
+
 function testShortVetoAndConfirmation(testCase)
 [p,w,~,fit,a] = gap_fixture();
 % Even an unselected reliable measurement can veto the fallback.
