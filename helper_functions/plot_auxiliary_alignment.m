@@ -83,9 +83,7 @@ if isempty(w)
         'HorizontalAlignment','center','FontSize',12)
     return
 end
-pairs = ["EOG_M2","EOG_bipolar","ECG"];
-names = ["EOG (E1 - M2)","EOG (E1 - E2)","ECG II"];
-colors = [0.00 0.36 0.68; 0.04 0.58 0.46; 0.81 0.30 0.05];
+[pairs,names,colors] = plot_physiology_pairs();
 y = w.delay_sec;
 if ~isempty(timing)
     y = y-physiology_delay(timing,w.time_sec);

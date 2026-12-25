@@ -111,6 +111,35 @@ verifyTrue(testCase,contains(layout.Title.String,'projected'))
 verifyNotEmpty(testCase,findall(h,'DisplayName','Selected fit'))
 end
 
+function testMastoidStepsMaskedCoverageAndCommonResidual(testCase)
+w = example_windows();
+w.pair(w.pair=="ECG") = "Mastoid";
+w.masked = w.pair=="Mastoid";
+timing = struct('reference',"Mastoid",'offset_sec',-0.30,'drift_sec_per_sec',0.036/7200);
+triggers = table([0;1500],[0;0.004],'VariableNames',{'time_sec','residual_sec'});
+checks = table("Mastoid",3000,4200,.004,false,'VariableNames', ...
+    {'pair','before_sec','after_sec','step_sec','is_failure'});
+h = plot_physiology_alignment(w,timing,7200,1,triggers,[0 6400],checks);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyTrue(testCase,any(contains(heading,'Reference Mastoid')))
+verifyTrue(testCase,any(contains(heading,'LEADING') & contains(heading,'QC')))
+steps = findall(h,'Tag','physiology_steps');
+point = findall(steps,'DisplayName','Mastoid (M1 - M2)');
+verifyEqual(testCase,point.YData,4)
+residual = findall(h,'Tag','physiology_residual');
+line = findall(residual,'DisplayName','Mastoid (M1 - M2)');
+verifyEqual(testCase,line.YData,[1 -2],'AbsTol',1e-10)
+verifyEqual(testCase,line.Color,point.Color)
+coverage = findall(h,'Tag','physiology_coverage');
+verifyEqual(testCase,coverage.YTick,1:4)
+circles = findall(coverage,'Tag','masked_window');
+verifyEqual(testCase,circles.XData,[0.5 1.5])
+verifyEqual(testCase,circles.YData,[4 4])
+verifyTrue(testCase,any(contains(string(coverage.Title.String),'2 accepted')))
+end
+
 function testLeadingRejectionShowsBracketAndObservedPulsesOnly(testCase)
 triggers = table([0;1500],[0;0.004], ...
     'VariableNames',{'time_sec','residual_sec'});

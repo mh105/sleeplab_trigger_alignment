@@ -65,6 +65,20 @@ verifyEqual(testCase,points.YData,1000*w.delay_sec(2:5)')
 verifyEqual(testCase,ax.YLabel.String,'HD delay (ms)')
 end
 
+function testMastoidAvailableAcrossTriggerGap(testCase)
+[r,w,fit] = fixture();
+w.pair(:) = "Mastoid";
+after = w;
+after.delay_sec = [.6;-.003;.004;.002;.1;.8];
+h = plot_auxiliary_alignment(r,w,fit,after);
+testCase.addTeardown(@delete,h)
+before = findall(findall(h,'Tag','auxiliary_before'),'DisplayName','Mastoid (M1 - M2)');
+delivered = findall(findall(h,'Tag','auxiliary_after'),'DisplayName','Mastoid (M1 - M2)');
+verifyEqual(testCase,before.YData,[1 3 -2],'AbsTol',1e-10)
+verifyEqual(testCase,delivered.YData,[-3 4 2],'AbsTol',1e-10)
+verifyEqual(testCase,delivered.Color,before.Color)
+end
+
 function [r,w,fit] = fixture()
 r = table(1,600,750,671,696.25,-.25129,{[570 600 750 810]}, ...
     {[.001 -.002 -.252 -.248]},540,900,"corroborated",'VariableNames', ...

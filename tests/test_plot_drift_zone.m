@@ -48,6 +48,27 @@ testCase.addTeardown(@delete,h)
 verifyNumElements(testCase,findall(h,'Type','axes'),3)
 end
 
+function testMastoidLocalFitAndCorroboration(testCase)
+p = fixture();
+p.pair = "Mastoid";
+p.before.pair(:) = "Mastoid";
+p.windows10 = p.before;
+p.windows20 = p.before;
+p.status = "accepted";
+p.reason = "Supported temporary rate change";
+p.corroborating_pairs = ["ECG";"EOG_M2"];
+p.fit = struct('zone',[100 240 .01],'baseline',[.30 0],'spread_sec',.001, ...
+    'step',[180 .01],'step_baseline',[.30 0]);
+h = plot_drift_zone(p,[],[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyTrue(testCase,any(contains(heading,'Local timing from Mastoid')))
+verifyTrue(testCase,any(contains(heading,'ECG II') & contains(heading,'EOG (E1 - M2)')))
+line = findall(h,'DisplayName','10 s estimates');
+verifyEqual(testCase,line.YData,300)
+end
+
 function p = fixture()
 p.candidate.segment = 1;
 p.status = "review";

@@ -30,9 +30,12 @@ two systems, excludes unsafe gaps, and uses every matched pulse in each
 continuous segment to estimate its clock offset and rate.
 
 One recording-wide clock aligns HD-EEG to the original clinical waveforms.
+The pipeline tests all four physiological comparisons and prefers native
+HD `Lm − Rm` against the original EDF `M1 − M2`. Automatic alignment needs
+corroboration. An ECG-only fit stops for review at any offset.
 It uses a shared drift and an initial offset. A simultaneous clinical EDF
 flatline can qualify for a verified offset change even if no trigger is lost.
-EOG or ECG can also establish temporary increases or
+Mastoid, EOG or ECG timing can also establish temporary increases or
 decreases in drift. Each change requires fine local evidence and a check
 on the resampled signals. The public arguments stay the same.
 Each segment keeps its own trigger clock, even when amplifier restarts split
@@ -53,7 +56,7 @@ flowchart LR
     D --> E
     E --> F["Match continuous segments<br/>or project a leading clock"]
     F --> U["Check for isolated EDF auxiliary outages<br/>Correct verified trigger steps"]
-    U --> T["Measure EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
+    U --> T["Measure mastoid, EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
     T --> K["Check segments and ten time bins<br/>Check interruptions beyond paired triggers"]
     K --> G["Filter, resample and verify HD-EEG<br/>on the EDF clock"]
     G --> H["Place segments on the full EDF<br/>timeline and zero-fill gaps"]
@@ -205,7 +208,7 @@ align_recordings('sas_046', {'C3', 'LL5'})
 % Or specify multiple replacements in one two-column cell array:
 align_recordings('sas_046', {'C3', 'LL5'; 'C4', 'RR5'})
 
-% Detect persistent HD failure and apply ECG or EOG correction.
+% Detect persistent HD failure and apply the corroborated physiological correction.
 align_recordings('sas_028')
 
 % Automatically recognize early loss of the EDF trigger.
@@ -688,26 +691,43 @@ interpolation positions. A positive delay means the HD waveform appears late.
 
 | Pair | HD sources (defaults) | Original EDF | Band | Minimum absolute correlation |
 | --- | --- | --- | --- | ---: |
-| Step 9 EOG | VEOGL − RD6 | E1 − M2 | 4–30 Hz | 0.20 |
-| Bipolar EOG | VEOGL − R1 | E1 − E2 | 4–30 Hz | 0.20 |
+| Mastoid | Lm − Rm | M1 − M2 | 4–30 Hz | 0.20 |
+| EOG_M2 | VEOGL − RD6 | E1 − M2 | 4–30 Hz | 0.20 |
 | ECG | Lm − Rm | ECG II | 5–30 Hz | 0.15 |
+| EOG_bipolar | VEOGL − R1 | E1 − E2 | 4–30 Hz | 0.20 |
 
-The EOG sources follow the `VEOGL`, `M2` and `Fp2` overrides. The cardiac
-signal is picked up on the native HD `Lm` and `Rm` leads, which are distinct
-from the mapped HD mastoids. The EOG views share signals. They provide one
-modality, even when both pass. A missing or duplicate optional source makes
-that comparison unavailable. This does not relax the required output montage.
+The table is in [selection order](helper_functions/physiology_pairs.m).
+Saved arrays keep the original indices for EOG_M2, EOG_bipolar and ECG,
+with Mastoid in row four. The EOG sources follow the `VEOGL`, `M2` and `Fp2`
+overrides. Mastoid and ECG share native HD `Lm − Rm`, distinct from the
+mapped output mastoids. The EOG measures also share inputs. They count
+as separate comparisons even though their errors can be correlated.
+A missing or duplicate source makes its comparison unavailable. Output
+montage requirements are unchanged.
 
-The estimator keeps the original segment's window centers. It uses only
-windows whose three seconds of filter padding on both sides
-fit within the usable range. It rejects nonfinite or flat signals,
-clinical saturation and excessive clinical EOG or mastoid voltage locally.
-Each input gets its own status before differencing and cross-correlation.
-Only the first comparison needs clinical M2. The other two comparisons
-can remain usable even if M2 fails. Step 8 still decides whether to replace
-the clinical mastoids using the final supported samples inside the usable range.
-Forward-backward filters run at the native rates before comparison on the
-256 Hz grid. Clinical rates come from the EDF header and must be integer
+Each window needs three seconds of filter padding on both sides within
+the usable interval. Nonfinite and flat signals remain disqualifying.
+The estimator records input quality before subtraction. Clean comparisons
+use forward-backward filtering at each native rate.
+
+#### Recover timing from intermittently clipped differences
+
+When either original EDF input to Mastoid or either EOG comparison clips
+or exceeds the high-voltage limit, subtract the pair and mask the union of
+samples within 1.1 digital steps of either rail. Exclude the full filter
+support around them, about 125 ms per side, including in padding. Use a
+centered finite impulse response filter on both systems. Reject windows
+with less than half the comparison samples left or more than 2% of the
+retained native difference at or above 1,000 µV in absolute value.
+The normalized correlation uses the same retained EDF sample times at
+every lag. Holes stay on the clock. This recovery also runs for local
+10 and 20 s probes and delivery checks. ECG II keeps its original checks.
+
+The mask can recover timing when shared noise cancels through subtraction.
+It cannot recover clipped voltages. Step 8 still evaluates the original
+mastoid voltages separately for channel substitution.
+
+Clinical rates come from the EDF header and must be integer
 multiples of 256 Hz. Each pair searches ±2.5 s independently, both before
 and after resampling. The absolute
 peak must clear its threshold and be at least 1.5 times the best competitor
@@ -730,7 +750,7 @@ window with status `polarity mismatch`. The code never substitutes a
 secondary peak or recovers a previously rejected window. If the vote is
 inconclusive, the original measurements and polarity checks stay in force.
 An undecided ECG vote prevents that segment's ECG from proposing or
-confirming a local rate change. Both EOG comparisons remain eligible.
+confirming a local rate change. Mastoid and both EOG comparisons remain eligible.
 The interruption scan, coverage checks and fits use the retained windows.
 The fit still needs at least 20 windows after filtering.
 
@@ -849,7 +869,9 @@ never split a recording or cause padding.
    all pairwise slopes in each window. All five slopes must have the sign of
    the added drift, with the largest magnitude at most twice the smallest.
 5. [Compare the evidence](helper_functions/select_drift_evidence.m).
-   Prefer supported beat timing, then short windows. Compare fitted changes
+   Prefer supported Mastoid, EOG_M2, ECG and EOG_bipolar in that order.
+   Within each pair, prefer the finest supported scale, including beat
+   timing for ECG. Compare fitted changes
    at every knot within 5 ms. For another reliable pair that cannot fit its
    own knots, compare detrended flank medians with at least four observations
    per side. A discrepancy above 7.5 ms blocks correction. With at least five
@@ -938,18 +960,54 @@ usable recording.
    ±2.45 s of trigger time over the usable span, leaving a 50 ms margin
    inside the [correlation search](helper_functions/physiology_search_seconds.m).
 3. Require a pooled held-out 95th percentile absolute error of at most
-   15 ms. Report unreliable comparisons. Fail if no pair passes, or if
-   reliable fits disagree by more than 15 ms at either endpoint or
-   10 ms in total change. Prefer E1 − M2, then ECG, then bipolar EOG.
-   Only one reference determines the correction.
-4. A neighboring heartbeat can give a strong ECG correlation peak. If the
-   absolute fitted ECG delay exceeds **1,000 ms** at a zone boundary, on
-   either side of a restart or at either usable endpoint, require an agreeing
-   E1 − M2 or E1 − E2 fit that passed the
-   checks above. Individual EOG windows alone are insufficient. Without
-   corroboration, Step 4 records `fit_physiology_alignment:ECGOnlyReviewRequired`,
-   saves the diagnostic evidence and stops before export for human review.
-   Exactly ±1,000 ms is allowed with ECG alone.
+   15 ms. Fail if no pair passes. Use the first eligible reference in the
+   table above for the entire recording. Compare **all** eligible models
+   at both endpoints and every rate or restart boundary. Require pairwise
+   agreement within 15 ms there and for each restart shift, and within
+   10 ms for total ordinary drift. One narrowly bounded ECG exception
+   is described below.
+
+#### Corroborate the selected clock
+
+[Compare measurements](helper_functions/corroborate_physiology.m) at
+identical segment and window centers. Full fits that agree count as
+corroboration, including EOG_M2 with EOG_bipolar. Check partial evidence
+even when full fits exist. A comparison that failed polarity, stability,
+search range or prediction checks cannot be recycled as partial support.
+
+- A pair with insufficient full coverage can corroborate a noncardiac
+  reference with at least ten shared accepted windows spanning at least
+  half the usable interval, at least three bins with two observations,
+  two or more per clinical era and consistent polarity. Require 90% of
+  paired delays within 15 ms and no more than 10 ms change between the
+  median differences in the first and last thirds of shared observations.
+  Only the reference determines offset and drift. A persistent disagreement
+  exceeding 15 ms in the same direction in at least 80% of distributed
+  observations stops alignment.
+- If **ECG is the only qualifying full fit**, Step 4 always records
+  `fit_physiology_alignment:ECGOnlyReviewRequired`, including at zero
+  offset. Sparse comparisons cannot clear this hold. A single mastoid or
+  EOG fit without corroboration also stops for review. The timing plots,
+  comparison table and diagnostic model are retained before resampling.
+- An ECG waveform can have a reproducible timing bias. When Mastoid
+  and ECG disagree, only a corroborating EOG comparison can resolve
+  the conflict in favor of Mastoid. Require simultaneous measurements
+  of all three methods in at least ten windows, with the same half-span
+  and three-bin requirements. EOG must be within 7.5 ms of Mastoid in
+  median absolute difference and at least 5 ms closer to Mastoid than to
+  ECG in at least 80% of those windows. Another distributed EOG comparison
+  favoring ECG by at least 5 ms in half or more of its simultaneous
+  measurements blocks this exception. It applies only without clinical
+  restart boundaries, with at most 25 ms separation across all eligible
+  profiles and 15 ms difference in accumulated drift. All noncardiac fits
+  must still agree. The report
+  marks ECG separately and excludes it from the supporting fits.
+  This designation describes relative timing and cannot identify which
+  hardware or waveform property caused the discrepancy.
+
+These are provisional review thresholds. The `support` field lists agreeing
+full fits and `partial_support` lists the additional qualifying comparisons.
+A review candidate is retained for inspection with `review_required` set.
 
 #### Look for contradictory local evidence
 
@@ -1009,6 +1067,7 @@ recording-wide results.
 | Suffix | Contents |
 | --- | --- |
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
+| `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
 | `_delivered.csv` | Remeasured windows, with newly accepted or sign-inconsistent peaks excluded from confirmation |
@@ -1063,7 +1122,9 @@ Review the following files in `clinical` for each segment.
 
 - `<subject>_physiology_<timestamp>_segNN.csv` records elapsed seconds from
   the segment start, source pair, delay in seconds, signed peak, nearby and
-  distant competing peak magnitudes and window status. Only `accepted`
+  distant competing peak magnitudes and window status. The `masked` flag
+  identifies recovery attempts. `retained_fraction` is the fraction of
+  central samples available to the lag search. Only `accepted`
   windows enter the fit.
 - `_channels.csv` lists each window's pair, system, source channel and
   screening status. Shared inputs appear once per pair. For a signal with
@@ -1092,7 +1153,8 @@ The fit measures relative timing. Hardware attribution requires additional evide
 
 For each retained segment, the required Stanford channels are selected from the
 full HD-EEG recording in a fixed clinical order. The vertical EOG channel
-supports QA and the faulty-mastoid replacement pathway. If any ECG windows pass screening, the pipeline temporarily carries
+supports QA and the faulty-mastoid replacement pathway. When mastoid or
+ECG timing needs delivery checks, the pipeline temporarily carries
 the native HD `Lm − Rm` difference through Step 6 for verification. This
 extra row is removed before Step 7 and never written to the EDF.
 
@@ -1236,6 +1298,13 @@ with observations in the first and last fifths of the usable span. The
 absolute 95th percentile delay must be at most 15 ms. Regional checks
 repeat against zero delay. Leading mode repeats the projection checks on
 confirmed measurements. A failure stops export.
+
+Repeat the corroboration checks on confirmed observations. Require at
+least ten confirmed interior windows and 80% retention with both ends
+represented for each other full fit. The 95th percentile absolute change
+from its expected residual must be at most 15 ms. This checks preservation
+of any observed lead bias. A required partial comparison or the EOG
+evidence used to resolve an ECG disagreement must survive delivery.
 
 For every applied change, [verify local delivery](helper_functions/verify_drift_zone.m)
 using the same pair, time scale and polarity. Verify the two-minute flanks,
@@ -1532,7 +1601,7 @@ inference, guarded EDF partial-cycle starts, final-validation restarts,
 `9001`/`9002` amplifier interruptions, trigger loss, terminal alignment, segment
 construction, automatic leading alignment, local physiological timing jumps,
 marker-based attribution, all-trigger fitting and linear-drift validation, per-channel
-screening, signed EOG and ECG delays, composition of both clock adjustments,
+screening, clipping masks, signed mastoid, EOG and ECG delays, composition of both clock adjustments,
 physiology fallback and rejection, sparse segment and time-bin errors,
 EDF elapsed time across interruptions, shared clinical flatlines, cumulative
 offset changes, local evidence around restarts, exact EDF-grid resampling, filter

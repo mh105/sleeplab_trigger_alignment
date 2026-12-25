@@ -15,9 +15,7 @@ if nargin < 6
     usable_sec = [0 duration_sec];
 end
 
-pairs = ["EOG_M2", "EOG_bipolar", "ECG"];
-names = ["EOG (E1 - M2)", "EOG (E1 - E2)", "ECG II"];
-colors = [0.00 0.36 0.68; 0.04 0.58 0.46; 0.81 0.30 0.05];
+[pairs,names,colors] = plot_physiology_pairs();
 ink = [0.11 0.20 0.29];
 if duration_sec >= 3600
     unit = 3600;
@@ -33,7 +31,7 @@ has_triggers = nargin >= 5 && ~isempty(trigger_residuals);
 has_checks = nargin >= 7 && ~isempty(checks);
 leading = has_triggers && trigger_residuals.time_sec(end) < duration_sec-1;
 h = figure('Color', 'w');
-layout = tiledlayout(h, 3 + 2*has_fit + 2*has_triggers + 3*has_checks, 1, 'TileSpacing', 'compact', ...
+layout = tiledlayout(h, 4 + 2*has_fit + 2*has_triggers + 2*has_checks, 1, 'TileSpacing', 'compact', ...
     'Padding', 'compact');
 delay = nexttile(layout, [2 1]);
 hold(delay, 'on')
@@ -43,14 +41,14 @@ if has_fit
     residual = nexttile(layout, [2 1]);
     hold(residual, 'on')
     yline(residual, 0, '-', 'Color', ink)
-    title(residual, 'Physiology residual   |   Measured HD delay minus the selected fit')
+    title(residual, 'Physiology residual   |   Measured HD delay minus the recording-wide fit')
     ylabel(residual, 'Residual (ms)')
     endpoints = physiology_delay(timing,usable_sec);
-    source = names(pairs == timing.reference) + " recording-wide fit";
+    source = "Reference " + names(pairs == timing.reference);
     if isempty(windows) || ~any(windows.status == "accepted" & windows.pair == timing.reference)
         source = source + " (projected)";
     end
-    summary = sprintf('Segment %d   |   %s   |   Start %+.2f ms   |   Change %+.2f ms', ...
+    summary = sprintf('Segment %d  |  %s  |  Start %+.2f ms  |  Change %+.2f ms', ...
         segment_i, source, 1000*endpoints(1), ...
         1000*diff(endpoints));
     panels = [delay residual];
@@ -59,11 +57,15 @@ else
     panels = delay;
 end
 restricted = ~isequal(usable_sec,[0 duration_sec]);
+limits = strings(0,1);
 if leading
-    summary = [summary sprintf('   |   LEADING, last pair at %.1f min',trigger_residuals.time_sec(end)/60)];
+    limits(end+1) = sprintf('LEADING, last pair at %.1f min',trigger_residuals.time_sec(end)/60);
 end
 if restricted
-    summary = [summary sprintf('   |   QC %.1f to %.1f min',usable_sec/60)];
+    limits(end+1) = sprintf('QC %.1f to %.1f min',usable_sec/60);
+end
+if ~isempty(limits)
+    summary = [string(summary); strjoin(limits,'   |   ')];
 end
 if has_restarts
     r = timing.restarts;
@@ -86,13 +88,13 @@ end
 if has_checks
     steps = nexttile(layout,[2 1]);
     hold(steps,'on')
-    for p = 1:3
+    for p = 1:numel(pairs)
         rows = checks(checks.pair == pairs(p),:);
         if isempty(rows)
             continue
         end
         plot(steps, (rows.before_sec+rows.after_sec)/(2*unit), ...
-            1000*rows.step_sec,'.','Color',colors(p,:),'MarkerSize',9)
+            1000*rows.step_sec,'.','Color',colors(p,:),'MarkerSize',9,'DisplayName',names(p))
     end
     yline(steps,[-50 50],'--','Color',[0.7 0.2 0.1])
     ylabel(steps,'Step (ms)')
@@ -104,16 +106,15 @@ if has_checks
             '-','Color',[0.8 0.1 0.1],'LineWidth',1.5)
     end
 end
-coverage = nexttile(layout,[1+has_checks 1]);
+coverage = nexttile(layout,[2 1]);
 hold(coverage, 'on')
-counts = strings(1,3);
-for p = 1:3
-    if isempty(windows)
-        counts(p) = names(p) + "   0/0";
-        continue
-    end
+coverage.Tag = 'physiology_coverage';
+plot_physiology_coverage(coverage,windows,timing,unit,false)
+for p = 1:numel(pairs)
+    if isempty(windows), break, end
     rows = windows(windows.pair == pairs(p),:);
     good = rows.status == "accepted";
+    if ~any(good), continue, end
     t = rows.time_sec(good);
     plot(delay, t/unit, 1000*rows.delay_sec(good), '.', ...
         'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
@@ -122,11 +123,6 @@ for p = 1:3
         plot(residual, t/unit, 1000*(rows.delay_sec(good)-fitted), '.', ...
             'Color', colors(p,:), 'MarkerSize', 10, 'DisplayName', names(p))
     end
-    plot(coverage, rows.time_sec(~good)/unit, p*ones(nnz(~good),1), ...
-        'x', 'Color', [0.56 0.60 0.64], 'MarkerSize', 6)
-    plot(coverage, t/unit, p*ones(nnz(good),1), '|', ...
-        'Color', colors(p,:), 'MarkerSize', 11, 'LineWidth', 1.5)
-    counts(p) = sprintf('%s   %d/%d', names(p), nnz(good), height(rows));
 end
 if has_fit
     knots = fit_times(timing,usable_sec);
@@ -145,9 +141,6 @@ else
     legend(delay, 'Location', 'northoutside', 'Orientation', 'horizontal', 'Box', 'off')
 end
 
-title(coverage, 'Accepted windows / total by pair     |     Gray crosses mark excluded windows')
-set(coverage, 'YTick', 1:3, 'YTickLabel', counts, 'YDir', 'reverse', ...
-    'YLim', [0.5 3.5], 'Tag', 'physiology_coverage')
 xlabel(coverage, time_label)
 set(delay, 'Tag', 'physiology_delay')
 if has_fit

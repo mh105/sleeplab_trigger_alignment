@@ -58,6 +58,58 @@ verifyEqual(testCase,sort([cuts.Value]),fit.XData)
 verifyEmpty(testCase,findall(h,'Tag','recording_delivered'))
 end
 
+function testMastoidReferenceCoverageAndRoles(testCase)
+[w,fit,segments] = example_data();
+w.pair = ["Mastoid";"EOG_bipolar";"EOG_M2";"ECG"];
+w.masked = [true;true;false;false];
+w.retained_fraction = [.82;.35;1;1];
+fit.reference = "Mastoid";
+fit.support = ["Mastoid","ECG"];
+fit.corroboration = table(["ECG";"EOG_M2";"EOG_bipolar";"Mastoid"], ...
+    ["ECG bias";"partial support";"unused";"reference"],'VariableNames',{'pair','role'});
+confirmed = w;
+confirmed.delay_sec = [.003;1;-.002;.001];
+h = plot_recording_physiology(w,fit,segments,confirmed,[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'Reference Mastoid')))
+coverage = findall(h,'Tag','recording_coverage');
+verifyEqual(testCase,coverage.YTick,0:4)
+labels = string(coverage.YTickLabel);
+verifyTrue(testCase,contains(labels(2),'partial support'))
+verifyTrue(testCase,contains(labels(4),'ECG bias'))
+verifyTrue(testCase,contains(labels(5),'Mastoid') && contains(labels(5),'reference'))
+verifyTrue(testCase,any(contains(string(coverage.Title.String),'82%')))
+masked = findall(coverage,'Tag','masked_window');
+verifyEqual(testCase,masked.XData,900/3600)
+verifyEqual(testCase,masked.YData,4)
+for tag = ["recording_delay","recording_residual","recording_delivered"]
+    ax = findall(h,'Tag',tag);
+    line = findall(ax,'DisplayName','Mastoid (M1 - M2)');
+    verifyEqual(testCase,line.XData,900/3600)
+    verifyEqual(testCase,line.Color,masked.Color)
+end
+verifyEqual(testCase,line.YData,3,'AbsTol',1e-10)
+end
+
+function testReviewFlagSeparateFromRejection(testCase)
+[w,fit,segments] = example_data();
+fit.support = ["ECG","EOG_bipolar"];
+fit.review_required = true;
+fit.review_reason = "Check a second comparison";
+h = plot_recording_physiology(w,fit,segments,[],[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyTrue(testCase,any(contains(heading,'REVIEW REQUIRED')))
+verifyTrue(testCase,any(contains(heading,fit.review_reason)))
+verifyFalse(testCase,any(contains(heading,'REJECTED')))
+coverage = findall(h,'Tag','recording_coverage');
+labels = string(coverage.YTickLabel);
+verifyTrue(testCase,contains(labels(3),'agreeing fit'))
+verifyTrue(testCase,contains(labels(4),'reference'))
+end
+
 function testLeadingFailurePreservesLastMeasuredTrigger(testCase)
 [windows,~,segments] = example_data();
 segments = segments(1,:);

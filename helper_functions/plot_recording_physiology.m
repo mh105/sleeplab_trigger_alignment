@@ -4,9 +4,7 @@ function h = plot_recording_physiology(windows, timing, segments, after, failure
 % trigger. AFTER stores the measured residuals of the actual resampled data.
 % Pass [] for unavailable results so a failed run still shows its evidence.
 
-pairs = ["EOG_M2","EOG_bipolar","ECG"];
-names = ["EOG (E1 - M2)","EOG (E1 - E2)","ECG II"];
-colors = [0.00 0.36 0.68; 0.04 0.58 0.46; 0.81 0.30 0.05];
+[pairs,names,colors] = plot_physiology_pairs();
 ink = [0.11 0.20 0.29];
 amber = [0.78 0.44 0.02];
 start = segments.start_sec;
@@ -22,21 +20,31 @@ has_delivery = ~isempty(after);
 has_restarts = has_fit && isfield(timing,'restarts') && ~isempty(timing.restarts);
 h = figure('Color','w','Name','Recording-wide physiological timing');
 layout = tiledlayout(h,2+has_fit+has_delivery,1,'TileSpacing','compact','Padding','compact');
-heading = "Recording-wide physiological timing";
+heading = "Recording-wide timing";
 if has_fit
-    heading = heading + sprintf('   |   %s   |   First trigger %+.2f ms   |   Drift %+.3f ppm', ...
+    heading = heading + sprintf('  |  Reference %s  |  First trigger %+.2f ms  |  Drift %+.3f ppm', ...
         names(pairs == timing.reference),1000*timing.offset_sec,1e6*timing.drift_sec_per_sec);
 end
 if has_restarts
     r = timing.restarts;
     heading = [heading; edf_restart_heading(r)];
 end
-if ~isempty(failure)
-    reason = regexprep(failure.message,'\s+',' ');
-    if numel(reason) > 130
-        reason = [reason(1:127) '...'];
+if ~isempty(failure) || (has_fit && isfield(timing,'review_required') && timing.review_required)
+    if ~isempty(failure) && ~(has_fit && isfield(timing,'review_id') && failure.identifier==timing.review_id)
+        issue = "REJECTED   |   " + failure.message;
+    else
+        issue = "REVIEW REQUIRED   |   " + timing.review_reason;
     end
-    heading = [heading; "REJECTED   |   " + reason];
+    issue = regexprep(issue,'\s+',' ');
+    if strlength(issue)>90
+        cut = find(char(extractBefore(issue,91))==' ',1,'last');
+        if isempty(cut), cut = 90; end
+        issue = [extractBefore(issue,cut); strip(extractAfter(issue,cut-1))];
+        if strlength(issue(2))>90
+            issue(2) = extractBefore(issue(2),88) + "...";
+        end
+    end
+    heading = [heading; issue];
 end
 title(layout,heading,'Color',ink,'Interpreter','none','FontSize',15)
 
@@ -70,7 +78,7 @@ end
 coverage = nexttile(layout);
 hold(coverage,'on')
 coverage.Tag = 'recording_coverage';
-counts = names + "   0/0";
+plot_physiology_coverage(coverage,windows,timing,unit,true)
 supported = false(height(segments),1);
 for p = 1:numel(pairs)
     style = {'.','Color',colors(p,:),'MarkerSize',9,'DisplayName',names(p)};
@@ -83,16 +91,11 @@ for p = 1:numel(pairs)
     end
     rows = windows.pair == pairs(p);
     keep = rows & windows.status == "accepted";
-    excluded = rows & ~keep;
-    counts(p) = sprintf('%s   %d/%d',names(p),nnz(keep),nnz(rows));
-    plot(coverage,windows.time_sec(excluded)/unit,p*ones(nnz(excluded),1), ...
-        'x','Color',[0.66 0.69 0.72],'MarkerSize',5)
     if ~any(keep)
         continue
     end
     t = windows.time_sec(keep);
     y = windows.delay_sec(keep);
-    plot(coverage,t/unit,p*ones(size(t)),'|','Color',colors(p,:),'LineWidth',1.5,'MarkerSize',10)
     plot(delay,t/unit,1000*y,style{:})
     if has_fit
         plot(residual,t/unit,1000*(y-physiology_delay(timing,t)),style{:})
@@ -140,12 +143,6 @@ for s = 1:height(segments)
         end
     end
 end
-note = "Amber segments have no accepted windows";
-if has_fit
-    note = "Amber segments have no accepted reference windows";
-end
-title(coverage,"Before resampling   |   Gray crosses mark excluded windows   |   " + note)
-set(coverage,'YTick',0:3,'YTickLabel',["Segment" counts],'YDir','reverse','YLim',[-0.5 3.5])
 xlabel(coverage,label)
 set(panels,'YGrid','on','XTickLabel',[])
 panels = [panels coverage];
@@ -175,10 +172,11 @@ for ax = panels
             'LineWidth',1.6,'Tag','edf_flatline_limit')
     end
 end
-if ~isempty(transition)
+if ~isempty(transition) && ~isempty(cuts)
+    title(delay,'HD delay   |   Purple marks the last trigger pair   |   Red marks the limits of physiological checks')
+elseif ~isempty(transition)
     title(delay,'Delay after trigger alignment   |   Purple dashes mark the last measured trigger pair')
-end
-if ~isempty(cuts)
+elseif ~isempty(cuts)
     title(delay,'Delay after trigger alignment   |   Red dashes mark the limits of physiological checks')
 end
 set(panels,'FontSize',11,'Box','off')

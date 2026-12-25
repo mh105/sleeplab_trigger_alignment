@@ -9,7 +9,9 @@ layout = tiledlayout(h,rows,1,'TileSpacing','compact','Padding','compact');
 fit = probe.fit;
 z = fit.zone;
 limits = probe.interval_sec;
-label = sprintf('Segment %d   |   %s   |   %s',probe.candidate.segment,probe.pair,probe.reason);
+[pairs,names,colors] = plot_physiology_pairs();
+selected = pairs==probe.pair;
+label = sprintf('Segment %d   |   Local timing from %s',probe.candidate.segment,names(selected));
 if probe.status=="retained"
     label = ['Common clock retained   |   ' label];
 end
@@ -20,7 +22,12 @@ if delivered
         label = [label '   |   DELIVERY REJECTED'];
     end
 end
-title(layout,label,'Interpreter','none','FontSize',15)
+details = string(probe.reason);
+if probe.status=="accepted" && isfield(probe,'corroborating_pairs') && ~isempty(probe.corroborating_pairs)
+    other = names(ismember(pairs,probe.corroborating_pairs));
+    details = details + "   |   Also supported by " + strjoin(other,", ");
+end
+title(layout,[string(label);details],'Interpreter','none','FontSize',15)
 ax = nexttile(layout,[3 1]);
 hold(ax,'on')
 w = probe.before;
@@ -46,7 +53,7 @@ if probe.status=="accepted"
     end
     good = good & ~out;
 end
-plot(ax,w.time_sec(good)/60,w.delay_sec(good)*1000,'.','Color',[.08 .44 .73], ...
+plot(ax,w.time_sec(good)/60,w.delay_sec(good)*1000,'.','Color',colors(selected,:), ...
     'DisplayName',source,'MarkerSize',10)
 if all(isfinite(z)) && z(2)>z(1)
     local = struct('offset_sec',fit.baseline(1),'drift_sec_per_sec',fit.baseline(2),'zones',z);
@@ -77,7 +84,9 @@ for i = 1:3
     if i<3, w = w(w.pair==probe.pair,:); end
     good = w.status=="accepted";
     plot(ax,w.time_sec(~good)/60,i*ones(nnz(~good),1),'x','Color',[.65 .65 .65])
-    plot(ax,w.time_sec(good)/60,i*ones(nnz(good),1),'|','Color',[.08 .44 .73])
+    color = colors(selected,:);
+    if i==3, color = colors(pairs=="ECG",:); end
+    plot(ax,w.time_sec(good)/60,i*ones(nnz(good),1),'|','Color',color)
 end
 yticks(ax,1:3)
 yticklabels(ax,{'20 s','10 s','ECG beats'})
