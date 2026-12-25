@@ -9,6 +9,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Apply one physiological correction (including locally verified rate
 % changes when present) over elapsed EDF time, preserving
 % the separate trigger clocks and sample bounds across amplifier breaks.
+% Prefer native Lm-Rm vs EDF M1-M2 and test every available comparison.
+% An uncorroborated correction stops for review before output substitution.
 % A synchronized clinical flatline can qualify for a verified offset
 % change even inside a continuous trigger segment. Keep the shared drift.
 % An isolated auxiliary outage can instead interrupt just the trigger
@@ -251,6 +253,14 @@ for s = 1:n_segments
         s,physiology_window_sec,ecg_polarity,nnz(ecg.status == "accepted"), ...
         nnz(ecg.status == "polarity mismatch"))
     writetable(measurements{s},[report_base{s} '.csv'])
+    for pair = physiology_pairs()
+        recovered = measurements{s}.pair==pair & measurements{s}.masked;
+        if any(recovered)
+            accepted = recovered & measurements{s}.status=="accepted";
+            fprintf('  %s clipping mask: %d/%d windows accepted, median retained %.1f%%.\n', ...
+                pair,nnz(accepted),nnz(recovered),100*median(measurements{s}.retained_fraction(recovered)))
+        end
+    end
     writetable(channel_quality,[report_base{s} '_channels.csv'])
     if ~isempty(channel_quality)
         fprintf('Segment %d channel checks before cross-correlation (window counts)\n',s)
@@ -347,6 +357,8 @@ catch exception
     failure = exception;
 end
 if ~isempty(recording_fit)
+    writetable(recording_fit.corroboration,[recording_base '_corroboration.csv'])
+    disp(recording_fit.corroboration,false)
     if isfield(recording_fit,'restarts')
         r = recording_fit.restarts;
         for j = 1:height(r)
@@ -363,6 +375,9 @@ if ~isempty(recording_fit)
     end
     correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
     [regions,failure] = physiology_region_checks(pooled,recording_fit,n_segments);
+    if isempty(failure) && recording_fit.review_required
+        failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
+    end
     writetable(regions,[recording_base '_regions.csv'])
     disp(regions(regions.pair == recording_fit.reference | regions.status == "review" | ...
         regions.is_failure,:),false)
@@ -408,8 +423,13 @@ for s = 1:n_segments
 end
 figure_cleanup = [figure_cleanup timing_figures];
 if ~isempty(failure)
-    fprintf('Physiological timing rejected (%s). %s\n',failure.identifier,failure.message)
-    range_report.recording_timing(:) = "rejected";
+    if ~isempty(recording_fit) && failure.identifier==recording_fit.review_id
+        range_report.recording_timing(:) = "review required";
+    else
+        range_report.recording_timing(:) = "rejected";
+    end
+    fprintf('Physiological timing %s (%s). %s\n', ...
+        range_report.recording_timing(1),failure.identifier,failure.message)
     range_report.timing_error(:) = string(failure.identifier);
 end
 writetable(range_report,range_file)
@@ -436,10 +456,10 @@ mark_step_done(4);
 
 %% Truncate relevant HD-EEG channels to within segment sample bounds
 % Preserve every trigger-supported segment, including those without local
-% measurements. Native cardiac activity is only for checking delivery.
-% ECG may be the only local support for a projected interval even if it
-% does not have enough observations to fit the whole recording.
-include_cardiac = any(pooled.pair == "ECG" & pooled.status == "accepted");
+% measurements. The temporary native Lm-Rm row is needed to verify both
+% Mastoid and ECG, including local probes without regular accepted windows.
+include_cardiac = any(ismember(pooled.pair,["ECG","Mastoid"]) & pooled.status=="accepted") || ...
+    any(cellfun(@(p) p.status=="accepted" && ismember(p.pair,["ECG","Mastoid"]),probes));
 [eeg_segment_data,resampling_names] = truncate_eeg_segments(matched_segments, ...
     eeg_input,aligned_eeg_channel_names,channel_overrides,include_cardiac);
 mark_step_done(5);
@@ -515,6 +535,8 @@ end
 after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usable_intervals);
 [delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
     clock.duration_sec,[],clock.usable_sec);
+writetable(delivery.corroboration,[recording_base '_delivered_corroboration.csv'])
+disp(delivery.corroboration,false)
 if isempty(failure), failure = zone_failure; end
 [probes,retention_failure] = verify_retained_drift(probes,pooled,recording_fit,confirmed);
 if isempty(failure), failure = retention_failure; end

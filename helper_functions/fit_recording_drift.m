@@ -78,6 +78,10 @@ if any(active)
 end
 fit.restarts = r;
 fit.pair_restart_shifts_sec = shifts;
+if any(~active)
+    % Clinical eras still delimit partial support even for zero-sized steps.
+    fit = review_physiology_fit(windows,fit);
+end
 end
 
 function fit = reconcile_zones(fit,windows,clock,probes,selected,zones)

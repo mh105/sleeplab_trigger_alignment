@@ -61,6 +61,48 @@ elseif ~isfinite(p95) || p95 > 0.015
     failure = MException('verify_physiology_alignment:ResidualDelay', ...
         '%s delivered %s absolute p95 exceeds 15 ms.',label,reference);
 end
+if isfield(timing,'corroboration')
+    [report,issue] = corroborate_physiology(confirmed,timing);
+    if isempty(failure), failure = issue; end
+    % Verify the *same* supporting methods. A new peak or a different
+    % method after resampling cannot substitute for lost corroboration.
+    original = timing.corroboration;
+    report.tested = zeros(height(report),1);
+    report.confirmed = zeros(height(report),1);
+    report.reproduction_p95_ms = nan(height(report),1);
+    for i = 1:height(report)
+        use = before.pair==report.pair(i) & before.status=="accepted" & after.status~="edge";
+        ok = use & confirmed.status=="accepted";
+        report.tested(i) = nnz(use);
+        report.confirmed(i) = nnz(ok);
+        % A genuine, modest lead bias should still be present after applying
+        % the common clock. Test the change relative to the expected residual.
+        expected = before.delay_sec(ok)-physiology_delay(timing,before.time_sec(ok));
+        err = sort(abs(confirmed.delay_sec(ok)-expected));
+        if ~isempty(err)
+            report.reproduction_p95_ms(i) = 1000*err(ceil(0.95*numel(err)));
+        end
+        if ~isempty(failure) || ~ismember(original.role(i),["agreeing fit","ECG bias"])
+            continue
+        end
+        times = (before.time_sec(ok)-usable_sec(1))/usable_duration;
+        if numel(err)<max(10,0.8*nnz(use)) || min(times)>0.2 || max(times)<0.8 || ...
+                ~isfinite(report.reproduction_p95_ms(i)) || report.reproduction_p95_ms(i)>15
+            failure = MException('verify_physiology_alignment:LostCorroboration', ...
+                'The delivered %s comparison does not reproduce its original evidence.',report.pair(i));
+        end
+    end
+    if isempty(failure) && any(original.role=="ECG bias") && ~any(original.witness & report.witness)
+        failure = MException('verify_physiology_alignment:LostCorroboration', ...
+            'No original EOG comparison still resolves the Mastoid and ECG disagreement.');
+    end
+    if isempty(failure) && isscalar(timing.support) && ~isempty(timing.partial_support) && ...
+            ~any(ismember(report.pair,timing.partial_support) & report.role=="partial support")
+        failure = MException('verify_physiology_alignment:LostCorroboration', ...
+            'Original partial corroboration did not survive resampling.');
+    end
+    delivery.corroboration = report;
+end
 if ~isempty(failure) && nargout < 3
     throw(failure)
 end

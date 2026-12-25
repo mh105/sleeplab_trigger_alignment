@@ -86,9 +86,9 @@ fit = fit_physiology_alignment(w,c.duration_sec,[],c.usable_sec,[],c.restarts);
 verifyEqual(testCase,fit.restarts.shift_sec,.982,'AbsTol',1e-10)
 verifyEqual(testCase,fit.drift_sec_per_sec,7e-6,'AbsTol',1e-12)
 verifyEqual(testCase,fit.populated_bins(1),10)
-verifySize(testCase,fit.local_holdout_p95_sec,[3 6])
+verifySize(testCase,fit.local_holdout_p95_sec,[4 6])
 verifyLessThan(testCase,max(fit.local_holdout_p95_sec(1,:)),1e-10)
-verifyTrue(testCase,all(isnan(fit.local_holdout_p95_sec(2:3,:)),'all'))
+verifyTrue(testCase,all(isnan(fit.local_holdout_p95_sec(2:4,:)),'all'))
 % A nonzero usable start changes the global origin, not the local coverage.
 w.time_sec = w.time_sec+300;
 c.restarts{:,3:6} = c.restarts{:,3:6}+300;
@@ -150,8 +150,8 @@ end
 
 function testInteriorECGExcursionRequiresCorroboration(testCase)
 [w,c] = fixture([.8;-.8]);
-verifyError(testCase,@()fit_recording_drift(w,c,{},'continuous'), ...
-    'fit_physiology_alignment:ECGOnlyReviewRequired')
+fit = fit_recording_drift(w,c,{},'continuous');
+verifyEqual(testCase,char(fit.review_id),'fit_physiology_alignment:ECGOnlyReviewRequired')
 eye = w;
 eye.pair(:) = "EOG_M2";
 fit = fit_recording_drift([w;eye],c,{},'continuous');

@@ -28,20 +28,19 @@ limits.max_gap = 0.20;          % fraction of usable interval
 limits.stability = 0.010;       % seconds at either endpoint or across interval
 limits.negligible = 0.005;      % maximum change for an offset-only fit
 limits.prediction = 0.015;      % 95th percentile held-out error, seconds
-limits.agreement = 0.015;       % disagreement in seconds
 limits.max_delay = physiology_search_seconds() - 0.050; % 50 ms inside the search
-limits.ecg_only = 1.0;          % larger absolute delays require EOG corroboration
 
-pairs = ["EOG_M2","EOG_bipolar","ECG"];
+[pairs,priority] = physiology_pairs();
+n = numel(pairs);
 good = windows.status == "accepted";
 if nargin<6 || isempty(restarts), restarts = table(); end
-model = nan(3,2+height(restarts));
-cv95 = nan(3,1);
-counts = zeros(3,1);
-bin_counts = zeros(3,1);
-pair_status = repmat("insufficient coverage",3,1);
-bin_medians = nan(10,3);
-local_errors = nan(3,3*(height(restarts)+1));
+model = nan(n,2+height(restarts));
+cv95 = nan(n,1);
+counts = zeros(n,1);
+bin_counts = zeros(n,1);
+pair_status = repmat("insufficient coverage",n,1);
+bin_medians = nan(10,n);
+local_errors = nan(n,3*(height(restarts)+1));
 first_failure = [];
 assert(isscalar(duration_sec) && isfinite(duration_sec) && duration_sec > 0, ...
     'fit_physiology_alignment:InvalidDuration', ...
@@ -136,9 +135,7 @@ for p = 1:numel(pairs)
         1000*model(p,1),1000*model(p,2),1000*cv95(p))
 end
 
-% Use one consistent reference throughout the recording. Prefer Step 9 EOG
-% when available. If the mastoid reference fails, use ECG before relying
-% on the mastoid-free EOG surrogate alone.
+% Evaluate every measure independently before applying the priority order.
 eligible = find(isfinite(model(:,1)));
 if isempty(eligible)
     if ~isempty(first_failure)
@@ -146,35 +143,16 @@ if isempty(eligible)
     end
     error('fit_physiology_alignment:InsufficientCoverage', ...
         ['%s lacks well-distributed physiological evidence. ' ...
-         'Accepted windows: EOG-M2 %d, bipolar EOG %d, ECG %d. ' ...
+         'Accepted windows: EOG-M2 %d, bipolar EOG %d, ECG %d, Mastoid %d. ' ...
          'Require at least %d windows and both ends of the usable interval.'], ...
-        label,counts(1),counts(2),counts(3),limits.min_windows)
+        label,counts(1),counts(2),counts(3),counts(4),limits.min_windows)
 end
-priority = [1 3 2];
 primary = priority(find(ismember(priority,eligible),1));
 line = model(primary,:);
 % The resampler uses seconds from the first trigger, including when the
 % fitted interval starts later. Keep that clock for residual checks too.
 drift = line(2)/usable_duration;
 offset = line(1) - drift*usable_sec(1);
-fits = model(eligible,:);
-profiles = fits*limits.design';
-if any(max(profiles,[],1)-min(profiles,[],1) > limits.agreement) || ...
-        any(max(fits(:,3:end),[],1)-min(fits(:,3:end),[],1) > limits.agreement) || ...
-        max(fits(:,2))-min(fits(:,2)) > limits.stability
-    error('fit_physiology_alignment:ConflictingEstimates', ...
-        '%s has conflicting endpoint delays or drifts across %s.', ...
-        label,strjoin(pairs(eligible),', '))
-end
-% The largest absolute delay can now occur at an interior slope change.
-actual = limits.design*line'+limits.added;
-if isscalar(eligible) && pairs(primary) == "ECG" && any(abs(actual) > limits.ecg_only)
-    error('fit_physiology_alignment:ECGOnlyReviewRequired', ...
-        ['Human review required. %s ECG delay (%+.2f to %+.2f ms) exceeds ' ...
-         'the %.0f ms limit without a reliable EOG fit.'], ...
-        label,1000*min(actual),1000*max(actual),1000*limits.ecg_only)
-end
-
 timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usable_sec, ...
     'reference',pairs(primary),'support',pairs(eligible), ...
     'pair_names',pairs,'populated_bins',bin_counts, ...
@@ -189,6 +167,7 @@ if ~isempty(restarts)
     fprintf('  %s worst held-out local third p95 %.2f ms across %d EDF intervals.\n', ...
         timing.reference,1000*max(local_errors(primary,:)),height(restarts)+1)
 end
+timing = review_physiology_fit(windows,timing);
 % A whole-segment holdout provides an independent diagnostic where the
 % remaining reference windows can still support a recording-wide fit.
 timing.bin_holdout_sec = bin_medians(:,primary);
@@ -215,10 +194,6 @@ if ismember('segment',windows.Properties.VariableNames)
 end
 fprintf('  Selected %s, advance %+.2f ms at first trigger, drift %+.3f ppm\n', ...
     timing.reference,1000*timing.offset_sec,1e6*timing.drift_sec_per_sec)
-if ~ismember(3,eligible) || isscalar(eligible)
-    fprintf('  %s has support from only one modality (%s).\n', ...
-        label,strjoin(pairs(eligible),', '))
-end
 end
 
 function [covered,populated] = has_coverage(t,bin,limits)

@@ -8,7 +8,7 @@ function [eeg_segment_data, resampling_names] = truncate_eeg_segments( ...
 %   Optional CHANNEL_OVERRIDES replaces selected default HD-EEG sources
 %   using a two-column cell array, for example {'C3', 'LL5'}.
 %   INCLUDE_CARDIAC appends a temporary Lm-Rm row solely for checking
-%   ECG timing on the delivered grid. RESAMPLING_NAMES includes this row.
+%   mastoid and ECG timing on the delivered grid. RESAMPLING_NAMES includes this row.
 %
 %   Aligned channel: Fp1 Fp2 F3  F4  C3  C4  O1   O2   M1  M2  VEOGL
 %   HD-EEG channel:  L1  R1  LL2 RR2 LA2 RA2 LL11 RR11 LD6 RD6 VEOGL
@@ -48,7 +48,7 @@ if include_cardiac
     rm = find(strcmp(eeg_channel_names,'Rm'));
     assert(isscalar(lm) && isscalar(rm), ...
         'truncate_eeg_segments:InvalidCardiacSources', ...
-        'ECG verification requires unique native Lm and Rm channels.')
+        'Mastoid and ECG verification require unique native Lm and Rm channels.')
     resampling_names{end+1} = 'Lm-Rm';
 end
 eeg_segment_data = cell(height(matched_segments), 1);
