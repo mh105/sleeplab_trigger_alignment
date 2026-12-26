@@ -1049,7 +1049,8 @@ The gap exception above cannot be combined with this check.
    both flanks and the center, a regular measurement at every disputed
    center, and at least two fine measurements within 30 s of each such
    center. Require 10 or 20 s windows covering at least 80% of the local
-   span, with no spacing above 60 s. Test each width separately.
+   span, with no spacing above 60 s and the same polarity as the regular
+   windows. Test each width separately.
 3. Other reliable comparisons can veto the exception, including partial
    support. Check both fine grids and the regular grid. A matching signed
    proposal in the same group, a residual or flank change above 15 ms, or
@@ -1070,6 +1071,7 @@ pass again using only confirmed short windows at identical centers, widths
 and polarity. A secondary exception requires all original disputed centers
 and the same supporting methods and widths. Subtract the frozen difference
 between the held-out and applied fits from the delivered secondary lags.
+Each disputed peak must also reproduce its original residual within 15 ms.
 Save the repeated checks in `retention_delivery`. No new peak exception
 can be introduced at delivery. A new long gap requires review. Repeat
 the limits on both original and delivered residuals for these matches.

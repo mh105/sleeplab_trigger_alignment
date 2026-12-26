@@ -30,6 +30,10 @@ if delivery
         reason = "Original disputed windows no longer confirmed";
         return
     end
+    if any(abs(residual(disputed,2)-residual(disputed,1))>0.015)
+        reason = "Disputed peak changed by over 15 ms after resampling";
+        return
+    end
     if any(matched & ~disputed & abs(residual(:,2))>0.015)
         reason = "New secondary residual exceeds 15 ms after resampling";
         return
@@ -80,6 +84,7 @@ others = names(priority);
 for pair = others(ismember(others,reliable) & others~=c.pair)
     if pair=="ECG" && (~isfield(p,'polarity') || p.polarity==0), continue, end
     covered = false(1,3);
+    regular_sign = NaN;
     for g = 1:3
         b = grids{g};
         use = b.pair==pair & b.status=="accepted" & b.time_sec>=span(1) & b.time_sec<span(2);
@@ -92,9 +97,11 @@ for pair = others(ismember(others,reliable) & others~=c.pair)
             r = b.delay_sec(use)-physiology_delay(fit,origin+b.time_sec(use));
         end
         t = b.time_sec(use);
-        [covered(g),conflict] = local_evidence(t,r,sign(b.peak_r(use)), ...
+        polarity = sign(b.peak_r(use));
+        [covered(g),conflict] = local_evidence(t,r,polarity, ...
             c.center_sec,span,peaks,direction,widths(g),g==1);
-        covered(g) = covered(g) && nnz(use)>=0.8*count;
+        if g==1 && covered(g), regular_sign = polarity(1); end
+        covered(g) = covered(g) && nnz(use)>=0.8*count && polarity(1)==regular_sign;
         if conflict
             reason = "Contradictory local timing from "+pair;
             return
@@ -162,7 +169,7 @@ end
 try
     % Suppress the diagnostic refit's selection log to avoid reporting a
     % second sampling clock. Only the original fit is used for resampling.
-    refit = @() fit_physiology_alignment(training,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts);
+    refit = @() fit_physiology_alignment(training,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts); %#ok<NASGU>
     [~,held] = evalc('refit()');
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:'), rethrow(exception), end

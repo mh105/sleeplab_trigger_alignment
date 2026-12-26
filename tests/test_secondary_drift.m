@@ -78,16 +78,19 @@ function testFineCoverageAndAgreementRequired(testCase)
 [p,w,~,fit] = fixture();
 missing = p;
 conflict = p;
+opposite = p;
 for k = 1:2
     for field = ["windows10" "windows20"]
         fine = p{k}.(field);
         rows = fine.pair=="EOG_bipolar";
         missing{k}.(field).status(rows) = "weak";
         conflict{k}.(field).delay_sec(rows & disputed(fine)) = -.016;
+        opposite{k}.(field).peak_r(rows) = -.7;
     end
 end
 mustStop(testCase,missing,w,fit)
 mustStop(testCase,conflict,w,fit)
+mustStop(testCase,opposite,w,fit)
 end
 
 function testSmallerCorroboratedExcursionStillBlocksException(testCase)
@@ -112,6 +115,9 @@ for k = 1:2
     verifyEqual(testCase,q.secondary.witnesses,p{k}.retention.secondary.witnesses)
 end
 % A new error on top of the expected −3 ms lead bias still blocks export.
+% Both −16 and +11 ms are within 15 ms of −3 ms, but differ by 27 ms.
+a.delay_sec(a.pair=="EOG_M2" & disputed(a)) = .011;
+mustStop(testCase,p,w,fit,a)
 a.delay_sec(a.pair=="EOG_M2" & disputed(a)) = -.0181;
 mustStop(testCase,p,w,fit,a)
 end
