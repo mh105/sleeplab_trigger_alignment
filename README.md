@@ -34,8 +34,10 @@ The pipeline tests all four physiological comparisons and prefers native
 HD `Lm − Rm` against the original EDF `M1 − M2`. Automatic alignment needs
 corroboration. If only one clock passes, a second comparison may still
 confirm it by pooling waveforms. ECG by itself always stops for review.
-It uses a shared drift and an initial offset. A simultaneous clinical EDF
-flatline can qualify for a verified offset change even if no trigger is lost.
+When ECG supplies the clock, a stable discrepancy confirmed by pooled
+scalp waveforms can adjust its initial offset. The drift stays fixed.
+A simultaneous clinical EDF flatline can qualify for a verified offset
+change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
 or a rate change that persists to the last paired trigger. Each change
 requires fine local evidence and a check
@@ -60,7 +62,8 @@ flowchart LR
     F --> U["Check for isolated EDF auxiliary outages<br/>Correct verified trigger steps"]
     U --> T["Measure mastoid, EOG and ECG in each segment<br/>Refine local rate changes and fit the common clock"]
     T --> K["Check segments and ten time bins<br/>Check interruptions beyond paired triggers"]
-    K --> G["Filter, resample and verify HD-EEG<br/>on the EDF clock"]
+    K --> P["Corroborate the clock<br/>Calibrate an ECG offset if supported"]
+    P --> G["Filter, resample and verify HD-EEG<br/>on the EDF clock"]
     G --> H["Place segments on the full EDF<br/>timeline and zero-fill gaps"]
     H --> I["Detect faulty clinical mastoids<br/>and prepare 12 output channels"]
     I --> J["QA figures and<br/>*_aligned.edf"]
@@ -81,7 +84,7 @@ The ten rows below correspond to the progress checklist for a full run of
 | 1 | Load or find the EDF trigger channel | `SleepEEG_loadedf`, `auto_trig_channel` | Trigger trace and native trigger sampling rate |
 | 2 | Load the HD-EEG recording | `ANT_interface_loadset` | EEGLAB `EEG` structure at 500 Hz |
 | 3 | Load the clinical EDF | `SleepEEG_loadedf` | Complete EDF and 256 Hz scalp-channel clock |
-| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_auxiliary_outages`, `correct_auxiliary_clock`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `fit_physiology_alignment`, `physiology_region_checks`, `verify_auxiliary_continuity` | Segment clocks, one clinical correction and local timing checks |
+| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_auxiliary_outages`, `correct_auxiliary_clock`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `fit_physiology_alignment`, `physiology_region_checks`, `verify_auxiliary_continuity`, `pool_physiology_evidence`, `calibrate_ecg_offset` | Segment clocks, one clinical correction and local timing checks |
 | 5 | Truncate HD-EEG channels | `truncate_eeg_segments` | One channels-by-samples array per segment selected for resampling |
 | 6 | Resample the segments | `resample_eeg_segments`, `verify_physiology_alignment` | Filtered HD-EEG on the EDF sample grid and verification of delivered timing |
 | 7 | Rebuild the full timeline | `concatenate_eeg_segments`, `usable_edf_mask` | EDF-length array plus matched and usable sample masks |
@@ -1117,7 +1120,7 @@ search range or prediction checks cannot be recycled as partial support.
   two or more per clinical era and consistent polarity. Require 90% of
   paired delays within 15 ms and no more than 10 ms change between the
   median differences in the first and last thirds of shared observations.
-  Only the reference determines offset and drift. A persistent disagreement
+  Only the reference determines the initial fit. A persistent disagreement
   exceeding 15 ms in the same direction in at least 80% of distributed
   observations stops alignment.
 - If **ECG is the only qualifying full fit**, sparse accepted windows
@@ -1144,13 +1147,14 @@ search range or prediction checks cannot be recycled as partial support.
 
 #### Pool weak waveforms for corroboration
 
-Only a hold for missing corroboration triggers this fallback. After all
-other Step 4 checks pass, freeze the selected offset, drift, local rate
-changes and restart shifts. [Remeasure](helper_functions/measure_physiology_lags.m)
-other comparisons with insufficient coverage on this clock. A comparison
-that failed a fit check stays excluded. Pooling cannot select the clock,
-move a boundary, resolve a disagreement or replace either full fit required
-after a wide search.
+Pool when the clock needs corroboration or when ECG supplies the clock.
+After the other Step 4 checks pass, [remeasure](helper_functions/measure_physiology_lags.m)
+comparisons with insufficient coverage against the original fit. For an
+ECG reference, include an agreeing full bipolar EOG fit if present. It
+retains its original role even if pooling is inconclusive. Comparisons
+that failed a fit check stay excluded. Pooling cannot select the reference,
+move a boundary, resolve a disagreement or replace either full fit
+required after a wide search.
 
 1. Keep the original disjoint window grid, usable limits, signal quality
    screens, clipping masks and filter guards. Reserve 60 s of supported
@@ -1186,6 +1190,44 @@ The thresholds are provisional. The `support` field lists agreeing full
 fits, `partial_support` lists qualifying shared-window comparisons and
 `pool.support` lists confirming pooled waveforms when pooling ran.
 Unresolved candidates keep `review_required` set.
+
+#### Calibrate the ECG offset
+
+QRS shape differences can bias the delay between clinical ECG and HD
+`Lm − Rm`. Once ECG timing has passed all required corroboration checks,
+[test one constant adjustment](helper_functions/calibrate_ecg_offset.m)
+against the pooled scalp measurements. The signed residual is the extra
+HD advance in milliseconds. A negative residual reduces the advance.
+The following thresholds are provisional.
+
+1. Prefer Mastoid, then EOG_M2, then bipolar EOG. Use the selected
+   pooling scale for each comparison. Require at least three blocks
+   wholly in each half of usable EDF time and a block center in every
+   quarter. A single whole-night peak can corroborate timing but cannot
+   estimate the adjustment.
+2. For the first comparison with this coverage, take the median block
+   residual. Require a magnitude of at least 2 ms. At least 80% of blocks
+   and all four quarter medians must share its sign. The quarter medians
+   must span at most 5 ms. Predict each half using the other half's median.
+   Both predictions must reduce median absolute residual by at least 1 ms.
+   This split tests the offset adjustment only. The original ECG drift
+   uses all eligible ECG observations.
+3. Every supporting pooled signal must improve in each interval separated by
+   clinical restarts. The first and last third peaks in each interval
+   must both improve and finish within 5 ms of zero. Block and half-block
+   residuals must stay within 15 ms. Ordinary supporting comparisons
+   must retain or improve their median absolute agreement.
+4. Add the absolute adjustment to the original ECG held-out p95 as a
+   conservative upper bound. Require at most 15 ms globally and for
+   each local restart check. Preserve the search and drift boundary
+   margins and repeat the local timing checks on the proposed clock.
+
+If calibration lacks support, keep the corroborated ECG clock. A failed
+original timing check still stops alignment. Apply an accepted adjustment
+once before resampling. The drift, local rate changes, trigger clocks and
+restart shifts stay fixed. The recording MAT file preserves the original
+pair models, holdout statistics and pooled measurements. Its
+`recording_fit.offset_sec` gives the final advance at the first trigger.
 
 #### Look for contradictory local evidence
 
@@ -1278,6 +1320,7 @@ recording-wide results.
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
+| `_ecg_calibration.csv` | For ECG with pooled support, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
 | `_ecg_checks.csv`, `_delivered_ecg_checks.csv` | For disputed unstable ECG, the corroborating EOG comparison, local counts, distance to the nearest shared window in seconds and outcome at each time |
@@ -1536,8 +1579,16 @@ evidence used to resolve an ECG disagreement must survive delivery.
 For pooled evidence, remeasure the resampled waveform with the original
 window membership and retained sample counts. Each supporting comparison
 must confirm the same blocks at the same scale and polarity. The peak
-in each selected block must reproduce within 10 ms. A new comparison
-cannot replace lost evidence.
+in each selected block must reproduce within 10 ms of its original
+residual minus any applied ECG adjustment. A new comparison cannot
+replace lost evidence.
+
+After calibration, require lower median absolute residuals for each
+supporting pooled signal in every clinical interval and for the calibration
+source in both halves of the night. In each interval, the median of the
+original minus delivered block delays must reproduce the adjustment
+within 2 ms or half its magnitude, whichever is smaller. The absolute
+ECG p95 limit remains 15 ms. A delivery failure stops export.
 
 For an isolated temporary change, [verify local delivery](helper_functions/verify_drift_zone.m)
 using the same pair, time scale and polarity. Verify the two-minute flanks,
