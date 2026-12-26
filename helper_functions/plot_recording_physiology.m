@@ -18,8 +18,10 @@ end
 has_fit = ~isempty(timing);
 has_delivery = ~isempty(after);
 has_restarts = has_fit && isfield(timing,'restarts') && ~isempty(timing.restarts);
+has_position = has_fit && isfield(timing,'ecg_position') && ~isempty(timing.ecg_position) && ...
+    ~isempty(timing.ecg_position.windows) && any(isfinite(timing.ecg_position.windows.code));
 h = figure('Color','w','Name','Recording-wide physiological timing');
-layout = tiledlayout(h,2+has_fit+has_delivery,1,'TileSpacing','compact','Padding','compact');
+layout = tiledlayout(h,2+has_fit+has_position+has_delivery,1,'TileSpacing','compact','Padding','compact');
 heading = "Recording-wide timing";
 if has_fit
     heading = heading + sprintf('  |  Reference %s  |  First trigger %+.2f ms  |  Drift %+.3f ppm', ...
@@ -77,6 +79,9 @@ if has_fit
     yline(residual,0,'Color',ink)
     ylabel(residual,'Residual (ms)')
     panels = [panels residual];
+end
+if has_position
+    panels = [panels position_panel(nexttile(layout),timing,unit,ink)];
 end
 if has_delivery
     delivered = nexttile(layout);
@@ -195,4 +200,46 @@ end
 set(panels,'FontSize',11,'Box','off')
 linkaxes(panels,'x')
 xlim(delay,[0 stop(end)/unit])
+end
+
+function ax = position_panel(ax,timing,unit,ink)
+% Display the original observations against the final clock. Predictions
+% already include the offset adjustment and are only used for validation.
+info = timing.ecg_position;
+w = info.windows;
+y = 1000*w.residual_sec;
+if isfield(timing,'ecg_calibration')
+    y = y-timing.ecg_calibration.adjustment_ms;
+end
+ax.Tag = 'recording_ecg_position';
+hold(ax,'on')
+yline(ax,0,'Color',ink,'HandleVisibility','off')
+codes = unique(w.code(isfinite(w.code)));
+colors = lines(numel(codes));
+for k = 1:numel(codes)
+    use = w.code==codes(k);
+    plot(ax,w.time_sec(use)/unit,y(use),'.','Color',colors(k,:),'MarkerSize',10, ...
+        'DisplayName',sprintf('Position %g',codes(k)))
+end
+unknown = ~isfinite(w.code);
+if any(unknown)
+    plot(ax,w.time_sec(unknown)/unit,y(unknown),'o','Color',[.45 .48 .50], ...
+        'MarkerSize',3,'DisplayName','Unknown or changing')
+end
+role = "Diagnostic only";
+predicted = isfinite(w.expected_sec);
+if info.active && any(predicted)
+    % Individual markers prevent a line from bridging unsupported periods.
+    plot(ax,w.time_sec(predicted)/unit,1000*w.expected_sec(predicted),'+', ...
+        'Color',ink,'MarkerSize',4,'DisplayName','Expected ECG bias')
+    role = "Validation only";
+end
+sensitivity = "Within-position drift unavailable";
+if isfinite(info.drift_difference_sec)
+    sensitivity = sprintf('Within-position drift difference over usable time %+.2f ms', ...
+        1000*info.drift_difference_sec);
+end
+title(ax,"ECG residual by position   |   " + role + "   |   " + sensitivity)
+ylabel(ax,'Residual (ms)')
+legend(ax,'Location','northoutside','Orientation','horizontal','Box','off','AutoUpdate','off')
 end

@@ -509,9 +509,42 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
         failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
     end
 end
+% The original clock, local drift decisions and waveform support are fixed.
+% Position labels are validation metadata only, never sampling parameters.
+if ~isempty(recording_fit) && any(pooled.pair=="ECG" & pooled.status=="accepted")
+    [codes,episodes] = ecg_position_windows(pooled,matched_segments,edf_input, ...
+        header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
+    info = ecg_position_report(pooled,recording_fit,codes,episodes,range_report.physiology_window_sec);
+    if ~isempty(info.summary)
+        recording_fit.ecg_position = info;
+        fprintf('  ECG by position before calibration. Within-position drift difference over usable time %+.2f ms.\n', ...
+            1000*info.drift_difference_sec)
+        disp(info.summary,false)
+        writetable(info.summary,[recording_base '_ecg_positions.csv'])
+        if isempty(failure) && recording_fit.reference=="ECG" && abs(info.drift_difference_sec)>.010
+            [comparison,failure] = check_ecg_position_drift(recording_fit);
+            recording_fit.ecg_position.comparison = comparison;
+            if ~isempty(failure)
+                recording_fit.review_required = true;
+                recording_fit.review_id = string(failure.identifier);
+                recording_fit.review_reason = string(failure.message);
+            end
+            if ~isempty(comparison)
+                disp(comparison,false)
+                writetable(comparison,[recording_base '_ecg_sensitivity.csv'])
+            end
+        end
+    end
+end
 if isempty(failure) && recording_fit.reference=="ECG" && ~isempty(pool_pairs)
     proposed = calibrate_ecg_offset(recording_fit,pooled);
     c = proposed.ecg_calibration;
+    if isfield(proposed,'ecg_position')
+        % Keep the attempted scores on a rejected trial for diagnosis.
+        % The validated clock below is the only path to activating them.
+        recording_fit.ecg_position = proposed.ecg_position;
+        recording_fit.ecg_position.active = false;
+    end
     if c.adjustment_ms~=0
         % An optional adjustment cannot rescue a failed fit or invalidate
         % a local constraint. Keep the original if its extra margin is needed.
@@ -543,6 +576,16 @@ if isempty(failure) && recording_fit.reference=="ECG" && ~isempty(pool_pairs)
         c.original_ms,c.adjustment_ms,1000*recording_fit.offset_sec)
 end
 clear original_probes check_clock
+if isfield(recording_fit,'ecg_position')
+    info = recording_fit.ecg_position;
+    if isfield(info,'scored_p95_sec')
+        fprintf(['  ECG holdout after proposed calibration, raw p95 %.2f ms, ' ...
+            'position-scored p95 %.2f ms. Frozen predictions for %d/%d observations, active %d.\n'], ...
+            1000*info.raw_p95_sec,1000*info.scored_p95_sec, ...
+            nnz(isfinite(info.windows.expected_sec)),height(info.windows),info.active)
+    end
+    writetable(info.windows,[recording_base '_ecg_position_windows.csv'])
+end
 if ~isempty(recording_fit)
     correction = checked.correction;
     sampling = checked.sampling;
@@ -742,6 +785,13 @@ end
 after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usable_intervals);
 [delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
     clock.duration_sec,[],clock.usable_sec);
+if isfield(recording_fit,'ecg_position') && recording_fit.ecg_position.active
+    score = confirmed(confirmed.pair=="ECG" & confirmed.status=="accepted", ...
+        {'segment','time_sec','pair','delay_sec'});
+    score.expected_sec = expected_ecg_bias(recording_fit,score);
+    score.error_sec = score.delay_sec-score.expected_sec;
+    writetable(score,[recording_base '_delivered_ecg_position.csv'])
+end
 writetable(delivery.corroboration,[recording_base '_delivered_corroboration.csv'])
 disp(delivery.corroboration,false)
 if ~isempty(pool_pairs)

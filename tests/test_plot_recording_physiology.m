@@ -63,6 +63,68 @@ curve = findall(h,'Type','line','DisplayName','Recording-wide fit');
 verifyEqual(testCase,curve.YData,[492 564],'AbsTol',1e-10)
 end
 
+function testPositionPredictionsAreValidationOnly(testCase)
+[w,fit,segments] = example_data();
+fit.ecg_calibration = struct('original_ms',500,'source',"Mastoid",'adjustment_ms',-8,'blocks',20);
+fit.offset_sec = .492;
+fit.ecg_position = position_data();
+after = w;
+after.delay_sec = [.010;1;.005;.009];
+h = plot_recording_physiology(w,fit,segments,after,[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Tag','recording_ecg_position');
+verifyTrue(testCase,contains(string(ax.Title.String),'Validation only'))
+verifyTrue(testCase,contains(string(ax.Title.String),'-2.49 ms'))
+observed = findall(ax,'DisplayName','Position 4');
+verifyEqual(testCase,observed.XData,[.25 1.75])
+verifyEqual(testCase,observed.YData,[9 10],'AbsTol',1e-10)
+verifyEqual(testCase,observed.LineStyle,'none')
+expected = findall(ax,'DisplayName','Expected ECG bias');
+verifyEqual(testCase,expected.XData,[.25 1.75])
+verifyEqual(testCase,expected.YData,[10 9],'AbsTol',1e-10)
+verifyEqual(testCase,expected.LineStyle,'none')
+unknown = findall(ax,'DisplayName','Unknown or changing');
+verifyEqual(testCase,unknown.YData,6,'AbsTol',1e-10)
+% No position-specific steps enter the clock or the raw measurements.
+curve = findall(h,'DisplayName','Recording-wide fit');
+verifyEqual(testCase,curve.YData,[492 564],'AbsTol',1e-10)
+raw = findall(findall(h,'Tag','recording_residual'),'DisplayName','ECG II');
+verifyEqual(testCase,raw.YData,[9 6 10],'AbsTol',1e-10)
+delivered = findall(findall(h,'Tag','recording_delivered'),'DisplayName','ECG II');
+verifyEqual(testCase,delivered.YData,[10 5 9],'AbsTol',1e-10)
+xlim(ax,[.25 1.5])
+delay = findall(h,'Tag','recording_delay');
+verifyEqual(testCase,delay.XLim,[.25 1.5])
+end
+
+function testPositionDiagnosticWithoutCalibration(testCase)
+[w,fit,segments] = example_data();
+fit.ecg_position = position_data();
+fit.ecg_position.active = false;
+fit.ecg_position.drift_difference_sec = NaN;
+fit.ecg_position.windows.code(2) = 0;
+h = plot_recording_physiology(w,fit,segments,[],[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Tag','recording_ecg_position');
+verifyTrue(testCase,contains(string(ax.Title.String),'Diagnostic only'))
+verifyTrue(testCase,contains(string(ax.Title.String),'unavailable'))
+verifyEmpty(testCase,findall(ax,'DisplayName','Expected ECG bias'))
+zero = findall(ax,'DisplayName','Position 0');
+verifyEqual(testCase,zero.YData,-2,'AbsTol',1e-10)
+fit.ecg_position.windows.code(:) = NaN;
+h = plot_recording_physiology(w,fit,segments,[],[]);
+testCase.addTeardown(@delete,h)
+verifyEmpty(testCase,findall(h,'Tag','recording_ecg_position'))
+end
+
+function info = position_data()
+info.active = true;
+info.drift_difference_sec = -.00249;
+info.windows = table([900;5400;6300],[1;3;3],[4;NaN;4],[1;NaN;2], ...
+    [.001;-.002;.002],[.010;NaN;.009],'VariableNames', ...
+    {'time_sec','segment','code','episode','residual_sec','expected_sec'});
+end
+
 function testUnstableECGWarningKeepsMeasuredPeaks(testCase)
 [w,fit,segments] = example_data();
 w.pair(1) = "Mastoid";
