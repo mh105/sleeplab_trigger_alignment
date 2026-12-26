@@ -73,6 +73,15 @@ result = calibrate_ecg_offset(fit,w);
 verifyEqual(testCase,result.offset_sec,fit.offset_sec)
 end
 
+function testSmallEraCannotBeOutvoted(testCase)
+fit = fixture([-8 -8 -8 -8 -8 -8 -8 -2]);
+fit.pool.blocks.era(end) = 2;
+fit.pool.blocks.last_third_ms(:) = -7;
+result = calibrate_ecg_offset(fit,table());
+verifyEqual(testCase,result.offset_sec,fit.offset_sec)
+verifyTrue(testCase,contains(result.ecg_calibration.reason,"clinical interval 2"))
+end
+
 function testPreserveOriginalSafetyMargins(testCase)
 fit = fixture(8*ones(1,8));
 fit.boundary_errors_sec = [-.008; .008];
@@ -117,4 +126,5 @@ fit.pool.blocks = table(repmat("Mastoid",n,1),true(n,1),edges(1:end-1)+1, ...
     edges(2:end)-1,d,d-1,d+1,repmat(d(1),n,1),repmat(d(end),n,1), ...
     'VariableNames',{'pair','selected','start_sec','end_sec','delay_ms', ...
     'early_ms','late_ms','first_third_ms','last_third_ms'});
+fit.pool.blocks.era = ones(n,1);
 end

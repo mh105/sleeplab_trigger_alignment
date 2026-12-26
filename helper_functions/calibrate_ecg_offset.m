@@ -63,10 +63,16 @@ for pair = fit.pool.support
     ends = [w.first_third_ms w.last_third_ms];
     peaks = [w.early_ms w.delay_ms w.late_ms];
     if any(abs(ends-delta)>=abs(ends),'all') || any(abs(ends-delta)>5,'all') || ...
-            any(abs(peaks-delta)>15,'all') || ...
-            median(abs(w.delay_ms-delta))>=median(abs(w.delay_ms))
+            any(abs(peaks-delta)>15,'all')
         reason = "Inconsistent pooled evidence from " + pair;
         return
+    end
+    for era = unique(w.era).'
+        delays = w.delay_ms(w.era==era);
+        if median(abs(delays-delta))>=median(abs(delays))
+            reason = "No improvement for " + pair + " in clinical interval " + era;
+            return
+        end
     end
 end
 % Do not worsen an agreeing ordinary comparison or promote a failed one.

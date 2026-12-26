@@ -171,6 +171,24 @@ for samples = [-2 -1 1]
 end
 end
 
+function testDeliveryCannotLeaveAShortClinicalEraUncorrected(testCase)
+[s,fit,fs] = fixture();
+edge = s.time_sec(65)-30;
+fit.restarts = table(edge-10,edge,edge-10,edge,'VariableNames', ...
+    {'gap_start_sec','gap_end_sec','flat_start_sec','flat_end_sec'});
+biased = s;
+biased.sxy = circshift(s.sxy,-2,2);
+[prior,issue] = pool_physiology_evidence(biased,fit,fs);
+assertEmpty(testCase,issue)
+fit.ecg_calibration = struct('source',"Mastoid",'adjustment_ms',-10);
+[~,issue] = pool_physiology_evidence(s,fit,fs,prior);
+verifyEmpty(testCase,issue)
+s.sxy(65:end,:) = biased.sxy(65:end,:);
+[~,issue] = pool_physiology_evidence(s,fit,fs,prior);
+assertClass(testCase,issue,'MException')
+verifyEqual(testCase,issue.identifier,'pool_physiology_evidence:LostCorroboration')
+end
+
 function [s,fit,fs,zero] = fixture(reference)
 if nargin==0, reference = "ECG"; end
 fs = 200;

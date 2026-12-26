@@ -74,8 +74,13 @@ function yes = reproduced(old,delivered,fit)
 % A missing adjustment can be smaller than the ordinary 10 ms tolerance.
 % Confirm its signed size and an actual improvement on the same samples.
 c = fit.ecg_calibration;
-yes = median(abs(delivered)) < median(abs(old.delay_ms)) && ...
-    abs(median(old.delay_ms-delivered)-c.adjustment_ms)<=min(2,abs(c.adjustment_ms)/2);
+yes = true;
+for era = unique(old.era).'
+    use = old.era==era;
+    observed = median(old.delay_ms(use)-delivered(use));
+    yes = yes && median(abs(delivered(use))) < median(abs(old.delay_ms(use))) && ...
+        abs(observed-c.adjustment_ms)<=min(2,abs(c.adjustment_ms)/2);
+end
 if old.pair(1)==c.source
     mid = mean(fit.usable_sec);
     for use = {old.end_sec<mid,old.start_sec>=mid}
