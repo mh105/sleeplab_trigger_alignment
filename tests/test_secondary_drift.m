@@ -90,6 +90,113 @@ mustStop(testCase,missing,w,fit)
 mustStop(testCase,conflict,w,fit)
 end
 
+function testSmallerCorroboratedExcursionStillBlocksException(testCase)
+[p,w,~,fit] = fixture();
+% A 10 ms change clears the absolute limit but supports the excursion.
+bad = w;
+bad.delay_sec(w.pair=="Mastoid" & disputed(w)) = -.010;
+mustStop(testCase,p,bad,fit)
+merged = p{1}.candidate;
+merged.pair(:) = "EOG_bipolar";
+p{1}.contrasts = [p{1}.contrasts;merged];
+mustStop(testCase,p,w,fit)
+end
+
+function testDeliveredResidualUsesFrozenDifferenceOfClocks(testCase)
+[p,w,fit,a] = deliveryFixture(testCase);
+[out,issue] = verify_retained_drift(p,w,fit,a);
+assertEmpty(testCase,issue)
+for k = 1:2
+    q = out{k}.retention_delivery;
+    verifyEqual(testCase,q.max_abs_sec,[.016 .016],'AbsTol',1e-10)
+    verifyEqual(testCase,q.secondary.witnesses,p{k}.retention.secondary.witnesses)
+end
+% A new error on top of the expected −3 ms lead bias still blocks export.
+a.delay_sec(a.pair=="EOG_M2" & disputed(a)) = -.0181;
+mustStop(testCase,p,w,fit,a)
+end
+
+function testDeliveryCannotSwapCorroboratingMethods(testCase)
+[p,w,fit,a] = deliveryFixture(testCase);
+% Even an apparently perfect new ECG comparison cannot take the place of
+% the original bipolar EOG evidence. Both fine and ordinary grids matter.
+bad = a;
+bad.status(bad.pair=="EOG_bipolar") = "unconfirmed";
+bad.status(bad.pair=="ECG") = "accepted";
+mustStop(testCase,p,w,fit,bad)
+for k = 1:2
+    for field = ["after10" "after20"]
+        fine = p{k}.(field);
+        fine.status(fine.pair=="EOG_bipolar") = "weak";
+        fine.status(fine.pair=="ECG") = "accepted";
+        p{k}.(field) = fine;
+    end
+end
+mustStop(testCase,p,w,fit,a)
+end
+
+function testOriginalPeaksAndGridMustSurviveDelivery(testCase)
+[p,w,fit,a] = deliveryFixture(testCase);
+lost = a;
+lost.status(a.pair=="EOG_M2" & a.local_sec==44.5*60) = "weak";
+mustStop(testCase,p,w,fit,lost)
+extra = a;
+extra.delay_sec(a.pair=="EOG_M2" & a.local_sec==43.5*60) = -.016;
+mustStop(testCase,p,w,fit,extra)
+% Intact 20 s measurements cannot replace the selected 10 s grid.
+p{1}.after10.status(p{1}.after10.pair=="Mastoid") = "weak";
+mustStop(testCase,p,w,fit,a)
+end
+
+function testDeliveryRepeatsLocalAgreementAndPolarityChecks(testCase)
+[p,w,fit,a] = deliveryFixture(testCase);
+bad = a;
+bad.delay_sec(bad.pair=="Mastoid" & disputed(bad)) = -.020;
+mustStop(testCase,p,w,fit,bad)
+conflict = p;
+flipped = p;
+for k = 1:2
+    for field = ["after10" "after20"]
+        fine = p{k}.(field);
+        rows = fine.pair=="EOG_bipolar";
+        conflict{k}.(field).delay_sec(rows & disputed(fine)) = -.020;
+        flipped{k}.(field).peak_r(rows) = -.7;
+    end
+end
+mustStop(testCase,conflict,w,fit,a)
+mustStop(testCase,flipped,w,fit,a)
+end
+
+function testNoNewExemptionAtDelivery(testCase)
+[p,w,~,fit] = fixture();
+w.delay_sec(w.pair=="EOG_M2" & disputed(w)) = -.014;
+[p,issue] = verify_retained_drift(p,w,fit);
+assertEmpty(testCase,issue)
+verifyEmpty(testCase,p{1}.retention.secondary)
+a = w;
+a.delay_sec(a.pair=="EOG_M2" & disputed(a)) = -.016;
+mustStop(testCase,p,w,fit,a)
+end
+
+function [p,w,fit,a] = deliveryFixture(testCase)
+% Use a nonzero clock here so accidental subtraction of the entire original
+% fit from a delivered residual is detectable.
+[p,w,clock] = fixture();
+advance = @(t) .65+9e-6*t;
+a = w;
+w.delay_sec = w.delay_sec+advance(w.time_sec);
+for k = 1:2
+    for width = [10 20]
+        fine = p{k}.("windows"+width);
+        p{k}.("after"+width) = fine;
+        fine.delay_sec = fine.delay_sec+advance(fine.time_sec);
+        p{k}.("windows"+width) = fine;
+    end
+end
+[fit,p,issue] = fit_recording_drift(w,clock,p,"continuous");
+assertEmpty(testCase,issue)
+end
+
 function mustStop(testCase,p,w,fit,varargin)
 [~,issue] = verify_retained_drift(p,w,fit,varargin{:});
 assertNotEmpty(testCase,issue)

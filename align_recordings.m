@@ -650,12 +650,12 @@ for s = 1:n_segments
             signalHeader_all,signalCell_all,{},delivered,usable_intervals(s,:),[],struct('pairs',pool_pairs));
         moments{s} = pool_windows(w,measurements{s},polarities(s));
     end
-    % Retained proposals have no applied zone. Recheck coverage on the
-    % delivered channels before discarding the native cardiac comparison.
+    % Retained proposals have no applied zone. Recheck short-window support
+    % for gaps and disputed secondary signals before discarding Lm-Rm.
     for k = 1:numel(probes)
         probe = probes{k};
         if probe.candidate.segment~=s || probe.status~="retained" || ...
-                all(arrayfun(@(q) isempty(q.gap),probe.retention))
+                all(arrayfun(@(q) isempty(q.gap) && isempty(q.secondary),probe.retention))
             continue
         end
         for width = [10 20]

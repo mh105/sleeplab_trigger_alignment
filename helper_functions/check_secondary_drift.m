@@ -1,12 +1,19 @@
-function [check,reason] = check_secondary_drift(probes,k,c,windows,fit,w,residual)
+function [check,reason] = check_secondary_drift(probes,k,c,windows,fit,w,residual,confirmed,matched,prior)
 %CHECK_SECONDARY_DRIFT Test a secondary-only peak against withheld timing.
 % This is a diagnostic prediction. The original sampling clock stays fixed.
 check = [];
 reason = "";
+delivery = nargin>=8;
 p = probes{k};
 if ~isfield(fit,'trigger_mode') || fit.trigger_mode~="continuous" || ...
         c.pair==fit.reference || ~ismember(c.pair,fit.support) || numel(fit.support)<3 || ...
         ~isfield(p,'regular_width_sec') || ~isfield(p,'windows10') || ~isfield(p,'windows20')
+    return
+end
+reliable = [fit.support(:);fit.partial_support(:)];
+if isfield(p,'contrasts') && any(p.contrasts.pair~=c.pair & ...
+        ismember(p.contrasts.pair,reliable) & sign(p.contrasts.contrast_sec)==sign(c.contrast_sec))
+    reason = "Another comparison proposed the same local change";
     return
 end
 origin = w.time_sec(1)-w.local_sec(1);
@@ -15,56 +22,104 @@ if isfield(p,'clinical_interval_sec')
     limits = p.clinical_interval_sec;
 end
 span = [max(limits(1),c.center_sec-480) min(limits(2),c.center_sec+480)];
-interval = disputed_interval(probes,c,windows,fit,span,limits);
-guard = p.regular_width_sec/2+3;
-omit = windows.segment==c.segment & windows.local_sec>=interval(1)-guard & ...
-    windows.local_sec<interval(2)+guard;
-[expected,reason] = secondary_prediction(windows(~omit,:),fit,c.pair,w.time_sec);
-if isempty(expected), return, end
-adjusted = residual-expected;
-left = w.local_sec<c.center_sec-180;
-right = w.local_sec>=c.center_sec+180;
-flank = median(adjusted(right))-median(adjusted(left));
-if any(~isfinite(adjusted) | abs(adjusted)>0.015) || abs(flank)>0.015
+disputed = abs(residual(:,1))>0.015;
+if delivery
+    % Both columns are relative to the applied clock. Never refit the
+    % secondary prediction or discard a peak which forced the exception.
+    if any(disputed & ~matched) || ~isequal(prior.time_sec,w.time_sec)
+        reason = "Original disputed windows no longer confirmed";
+        return
+    end
+    if any(matched & ~disputed & abs(residual(:,2))>0.015)
+        reason = "New secondary residual exceeds 15 ms after resampling";
+        return
+    end
+    interval = prior.interval_sec;
+    expected = prior.expected_sec;
+else
+    interval = disputed_interval(probes,c,windows,fit,span,limits);
+    guard = p.regular_width_sec/2+3;
+    omit = windows.segment==c.segment & windows.local_sec>=interval(1)-guard & ...
+        windows.local_sec<interval(2)+guard;
+    [expected,reason] = secondary_prediction(windows(~omit,:),fit,c.pair,w.time_sec);
+    if isempty(expected), return, end
+    matched = true(height(w),1);
+end
+adjusted = residual(matched,:)-expected(matched);
+left = w.local_sec(matched)<c.center_sec-180;
+right = w.local_sec(matched)>=c.center_sec+180;
+flank = median(adjusted(right,:),1)-median(adjusted(left,:),1);
+if any(~isfinite(adjusted) | abs(adjusted)>0.015,'all') || any(abs(flank)>0.015)
     reason = "Held-out "+c.pair+" prediction or flank change exceeds 15 ms";
     return
 end
-peaks = w.local_sec(abs(residual)>0.015);
-direction = sign(residual(abs(residual)>0.015));
-regular = windows(windows.segment==c.segment & windows.local_sec>=span(1) & ...
-    windows.local_sec<span(2),:);
+peaks = w.local_sec(disputed);
+direction = sign(residual(disputed,1));
+rows = windows.segment==c.segment & windows.local_sec>=span(1) & windows.local_sec<span(2);
+regular = windows(rows,:);
 regular.time_sec = regular.local_sec;
 grids = {regular,p.windows10,p.windows20};
 widths = [p.regular_width_sec 10 20];
+if delivery
+    if ~isfield(p,'after10') || ~isfield(p,'after20')
+        reason = "Missing short-window verification for secondary drift";
+        return
+    end
+    delivered = confirmed(rows,:);
+    delivered.time_sec = delivered.local_sec;
+    after = {delivered,p.after10,p.after20};
+    for g = 1:3
+        assert(isequal(grids{g}.time_sec,after{g}.time_sec) && isequal(grids{g}.pair,after{g}.pair), ...
+            'verify_retained_drift:WindowMismatch','Secondary drift verification grids differ.')
+    end
+end
 witnesses = strings(1,0);
 fine_width = zeros(1,0);
 [names,priority] = physiology_pairs();
 others = names(priority);
-for pair = others(ismember(others,fit.support) & others~=c.pair)
+for pair = others(ismember(others,reliable) & others~=c.pair)
     if pair=="ECG" && (~isfield(p,'polarity') || p.polarity==0), continue, end
     covered = false(1,3);
     for g = 1:3
         b = grids{g};
         use = b.pair==pair & b.status=="accepted" & b.time_sec>=span(1) & b.time_sec<span(2);
+        count = nnz(use);
+        if delivery
+            a = after{g};
+            use = use & a.status=="accepted" & sign(a.peak_r)==sign(b.peak_r);
+            r = a.delay_sec(use);
+        else
+            r = b.delay_sec(use)-physiology_delay(fit,origin+b.time_sec(use));
+        end
         t = b.time_sec(use);
-        r = b.delay_sec(use)-physiology_delay(fit,origin+t);
         [covered(g),conflict] = local_evidence(t,r,sign(b.peak_r(use)), ...
             c.center_sec,span,peaks,direction,widths(g),g==1);
+        covered(g) = covered(g) && nnz(use)>=0.8*count;
         if conflict
             reason = "Contradictory local timing from "+pair;
             return
         end
     end
-    if covered(1) && any(covered(2:3))
+    if delivery
+        % A different method or newly available time scale cannot take
+        % over for a lost witness. Still check other grids for conflict.
+        idx = find(prior.witnesses==pair,1);
+        if isempty(idx), continue, end
+        covered(2:3) = covered(2:3) & widths(2:3)==prior.fine_width_sec(idx);
+    end
+    % Partial evidence can contradict but cannot authorize this exception.
+    if ismember(pair,fit.support) && covered(1) && any(covered(2:3))
         witnesses(end+1) = pair; %#ok<AGROW>
         fine_width(end+1) = widths(1+find(covered(2:3),1)); %#ok<AGROW>
     end
 end
-if ~ismember(fit.reference,witnesses) || numel(witnesses)<2
+if ~ismember(fit.reference,witnesses) || numel(witnesses)<2 || ...
+        (delivery && ~isequal(witnesses,prior.witnesses))
     reason = "Insufficient local support for the primary clock";
     return
 end
-check = struct('interval_sec',interval,'expected_sec',expected,'max_abs_sec',max(abs(adjusted)), ...
+check = struct('interval_sec',interval,'time_sec',w.time_sec,'expected_sec',expected, ...
+    'max_abs_sec',max(abs(adjusted),[],1), ...
     'flank_sec',flank,'witnesses',witnesses,'fine_width_sec',fine_width);
 end
 
@@ -107,7 +162,8 @@ end
 try
     % Suppress the diagnostic refit's selection log to avoid reporting a
     % second sampling clock. Only the original fit is used for resampling.
-    evalc('held = fit_physiology_alignment(training,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts);');
+    refit = @() fit_physiology_alignment(training,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts);
+    [~,held] = evalc('refit()');
 catch exception
     if ~startsWith(exception.identifier,'fit_physiology_alignment:'), rethrow(exception), end
     reason = "Held-out fit failed. "+string(exception.message);
@@ -148,7 +204,7 @@ for i = 1:numel(peaks)
     else
         near = abs(t-peaks(i))<=30;
     end
-    covered = covered && nnz(near)>=1+~regular;
+    covered = covered && (nnz(near)>=2 || (regular && any(near)));
     opposite = left;
     if peaks(i)<center, opposite = right; end
     if any(near) && nnz(opposite)>=3 && ...

@@ -40,13 +40,22 @@ for k = 1:numel(probes)
         [q,peak_only] = check_contrast(c,w,relative(use),r,matched);
         q.gap = [];
         q.secondary = [];
-        if ~delivery && peak_only
-            [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r);
+        prior = [];
+        if delivery && isfield(p.retention,'secondary'), prior = p.retention(j).secondary; end
+        if peak_only && (~delivery || ~isempty(prior))
+            if delivery
+                [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r, ...
+                    confirmed,matched,prior);
+            else
+                [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r);
+            end
             if ~isempty(q.secondary)
                 q.status = "within tolerance";
             elseif reason~=""
                 q.status = reason;
             end
+        elseif ~isempty(prior) && (q.status=="within tolerance" || q.status=="check gap")
+            q.status = "Original disputed windows no longer confirmed";
         end
         previous = [];
         if delivery, previous = p.retention(j).gap; end
@@ -74,7 +83,7 @@ for k = 1:numel(probes)
             fprintf(['    WARNING: %s exceeds the common clock residual limit. ' ...
                 'Withholding %.2f to %.2f min gives a %.2f ms peak against its own fit. ' ...
                 'Common clock confirmed by %s.\n'],c.pair,a.interval_sec/60, ...
-                1000*a.max_abs_sec,strjoin(a.witnesses,', '))
+                1000*a.max_abs_sec(end),strjoin(a.witnesses,', '))
         end
         if q.status~="within tolerance" && isempty(issue)
             issue = MException('fit_physiology_alignment:UnresolvedChange', ...
