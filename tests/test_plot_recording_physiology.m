@@ -39,6 +39,17 @@ xlim(delivered,[0.5 1.75])
 verifyEqual(testCase,residual.XLim,[0.5 1.75])
 end
 
+function testPooledRoleIsSeparateFromOrdinaryWindowCount(testCase)
+[w,fit,segments] = example_data();
+fit.review_required = false;
+fit.pool.support = "Mastoid";
+h = plot_recording_physiology(w,fit,segments,w,[]);
+testCase.addTeardown(@delete,h)
+coverage = findall(h,'Tag','recording_coverage');
+labels = string(coverage.YTickLabel);
+verifyTrue(testCase,any(contains(labels,'0/0') & contains(labels,'pooled support')))
+end
+
 function testUnstableECGWarningKeepsMeasuredPeaks(testCase)
 [w,fit,segments] = example_data();
 w.pair(1) = "Mastoid";

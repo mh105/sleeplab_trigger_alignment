@@ -13,6 +13,9 @@ if ~isempty(timing)
         [found,row] = ismember(pairs,evidence.pair);
         roles(found) = evidence.role(row(found));
     end
+    if isfield(timing,'pool') && ~timing.review_required
+        roles(ismember(pairs,timing.pool.support)) = "pooled support";
+    end
     roles(pairs == timing.reference) = "reference";
 end
 masked = false(size(windows,1),1);
@@ -42,6 +45,9 @@ for p = 1:numel(pairs)
 end
 ticks = 1:numel(pairs);
 heading = "Accepted / total   |   Gray crosses mark excluded windows";
+if ~isempty(timing) && isfield(timing,'pool')
+    heading = "Ordinary peaks accepted / total   |   Pooled comparisons use quality-screened waveforms";
+end
 if show_segments
     ticks = [0 ticks];
     labels = ["Segment" labels];

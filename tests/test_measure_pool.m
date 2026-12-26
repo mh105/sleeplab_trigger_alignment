@@ -1,0 +1,136 @@
+function tests = test_measure_pool
+tests = functiontests(localfunctions);
+end
+
+function setupOnce(~)
+addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
+end
+
+function testSumsPreserveLagSignAndMaskClippedNativeSamples(testCase)
+[args,pool] = fixture();
+args{2}.EEG.data = circshift(args{2}.EEG.data,9,2);
+args{6}{1}(120*256+1) = 1465; % M1 recovers with a 125 ms guard each side.
+args{6}{3}(120*256+1) = 1465; % No clipped ECG recovery.
+[w,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,s.time_sec,repelem((60:60:360)',2))
+verifyEqual(testCase,s.pair,repmat(["Mastoid";"ECG"],6,1))
+verifySize(testCase,s.sxy,[12 2*round(physiology_search_seconds()*256)+1])
+verifyEqual(testCase,s.n(3:4),[60*256-65;0])
+verifyTrue(testCase,w.masked(3))
+verifyEqual(testCase,w.status(4),"bad signal")
+verifyEqual(testCase,nnz(s.sxy(s.n==0,:)),0)
+for pair = pool.pairs
+    r = pearson(s(s.pair==pair,:));
+    [peak,i] = max(r);
+    verifyGreaterThan(testCase,peak,0.999)
+    verifyEqual(testCase,i-(numel(r)+1)/2,9)
+end
+end
+
+function testFrozenClockIncludesLocalRampAndWideRestartOnce(testCase)
+[args,pool,delivered] = fixture();
+pool.pairs = "Mastoid";
+pool.timing.offset_sec = 0.33;
+pool.timing.drift_sec_per_sec = 50e-6;
+pool.timing.zones = [110 140 0.12];
+pool.timing.restarts = table(178,185,178,185,3.2,'VariableNames', ...
+    {'flat_start_sec','flat_end_sec','gap_start_sec','gap_end_sec','shift_sec'});
+args{3}.wide_outage_sec = [178 185];
+args{3}.coarse_sec = 3.2;
+% Synthesize the raw HD signal on its original clock. No separate outage
+% metadata is needed to reject any window touching the mapped restart.
+t = (0:420*256)/256;
+edf = [0 110 140 178 185 420];
+hd = 0.33 + 1.00005*edf + [0 0 0.12 0.12 3.32 3.32];
+source = interp1(hd,edf,t,'linear','extrap');
+args{2}.EEG.data = interp1(t,args{2}.EEG.data.',source,'linear','extrap').';
+[~,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,s.time_sec(s.n>0),[120;240;300])
+for row = find(s.n>0)'
+    r = pearson(s(row,:));
+    verifyGreaterThan(testCase,r((numel(r)+1)/2),0.99)
+end
+args{3}.clinical_outages_sec = [178 185];
+[~,~,d] = measure_physiology_lags(args{:},delivered,[0 420],[],pool);
+verifyEqual(testCase,d.time_sec(d.n>0),s.time_sec(s.n>0))
+r = pearson(d);
+verifyGreaterThan(testCase,r((numel(r)+1)/2),0.999)
+end
+
+function testPrepassRequiresSupportedDeliveryMargins(testCase)
+[args,pool,delivered] = fixture();
+pool.pairs = "Mastoid";
+args{3}.wide_outage_sec = [-5 30];
+pool.timing.offset_sec = 30;
+delivered.valid_range = delivered.valid_range + [30 -30]*256;
+[~,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+[~,~,d] = measure_physiology_lags(args{:},delivered,[0 420],[],pool);
+verifyEqual(testCase,s.time_sec(s.n>0),[180;240])
+verifyEqual(testCase,d.n,s.n)
+end
+
+function testWeakMastoidConfirmsButDoesNotChangeECGClock(testCase)
+duration = 1860;
+[args,pool,delivered] = fixture(duration);
+fs = args{3}.Fs;
+% ECG is clear. Add independent noise to the matched clinical difference
+% so its r is far below the ordinary 0.20 threshold in individual minutes.
+stream = RandStream('mt19937ar','Seed',12);
+signals = args{6};
+signals{1} = signals{2} + .08*signals{3} + randn(stream,size(signals{3}));
+args{6} = signals;
+args{2}.EEG.data = circshift(args{2}.EEG.data,fs/2,2);
+ordinary = measure_physiology_lags(args{:});
+fit = fit_physiology_alignment(ordinary,duration,[]);
+assertTrue(testCase,fit.review_required)
+assertEqual(testCase,fit.reference,"ECG")
+verifyEqual(testCase,fit.offset_sec,.5,'AbsTol',.001)
+verifyEqual(testCase,nnz(ordinary.status=="accepted" & ordinary.pair=="Mastoid"),0)
+pool.pairs = pooled_physiology_pairs(fit);
+pool.timing = fit;
+limits = [0 duration];
+[~,~,s] = measure_physiology_lags(args{:},[],limits,[],pool);
+s.segment = ones(height(s),1);
+[prior,issue] = pool_physiology_evidence(s,fit,fs);
+assertEmpty(testCase,issue)
+verifyEqual(testCase,prior.support,"Mastoid")
+verifyLessThan(testCase,max(abs(prior.blocks.peak_r(prior.blocks.selected))),.20)
+[~,~,d] = measure_physiology_lags(args{:},delivered,limits,[],pool);
+d.segment = ones(height(d),1);
+[verified,issue] = pool_physiology_evidence(d,fit,fs,prior);
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,verified.support,"Mastoid")
+verifyEqual(testCase,fit.support,"ECG")
+end
+
+function r = pearson(s)
+n = sum(s.n);
+x = sum(s.sx,1);
+y = sum(s.sy);
+r = (sum(s.sxy,1)-x*y/n)./sqrt((sum(s.sxx,1)-x.^2/n)*(sum(s.syy)-y^2/n));
+end
+
+function [args,pool,delivered] = fixture(duration)
+if nargin==0, duration = 420; end
+fs = 256;
+count = duration*fs+1;
+segment = table(1,count,1,duration*128+1,'VariableNames', ...
+    {'eeg_start_sample','eeg_end_sample','edf_start_sample','edf_end_sample'});
+stream = RandStream('mt19937ar','Seed',4);
+common = randn(stream,1,count);
+shared = randn(stream,1,count);
+EEG.data = [common+shared; common];
+EEG.chanlocs = struct('labels',{'Lm','Rm'});
+[eeg_input,edf_input] = initialize_alignment_inputs(EEG,fs,zeros(1,duration*128),128,fs);
+header.data_record_duration = 1;
+headers = struct('signal_labels',{'M1','M2','ECG II'}, ...
+    'physical_min',-1465,'physical_max',1465,'digital_min',-32768, ...
+    'digital_max',32767,'samples_in_record',fs,'physical_dimension','uV');
+signals = {EEG.data(1,1:end-1),EEG.data(2,1:end-1),shared(1:end-1)};
+args = {segment,eeg_input,edf_input,header,headers,signals,{}};
+pool.pairs = ["Mastoid","ECG"];
+pool.timing = struct('offset_sec',0,'drift_sec_per_sec',0);
+delivered.labels = {'Lm-Rm'};
+delivered.data = shared;
+delivered.valid_range = [1 count];
+end

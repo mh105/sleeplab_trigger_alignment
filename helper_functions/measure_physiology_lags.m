@@ -1,5 +1,5 @@
-function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input, edf_input, ...
-    header, signal_headers, signals, overrides, resampled, usable_sec, window_sec)
+function [windows, channel_quality, stats] = measure_physiology_lags(segment, eeg_input, edf_input, ...
+    header, signal_headers, signals, overrides, resampled, usable_sec, window_sec, pool)
 %MEASURE_PHYSIOLOGY_LAGS Estimate HD delay on the original clinical clock.
 % Each measurement has 3 s of same-segment filter padding on both sides.
 % Use disjoint 30 s windows for short segments and 60 s otherwise.
@@ -16,7 +16,14 @@ function [windows, channel_quality] = measure_physiology_lags(segment, eeg_input
 % original trigger clock and window centers for a shortened interval.
 % A local drift probe may request 10 or 20 s windows. These supplement
 % the normal grid, never adding weight to recording-wide regression.
+% For corroboration, set WINDOW_SEC=[] and list candidates in POOL.pairs.
+% On raw HD data POOL.timing is the complete frozen segment correction.
+% STATS holds additive Pearson sums at all ordinary lags (n=0 if unusable).
+% No individual peak selection is applied before pooling.
 
+pooling = nargin >= 11;
+stats = [];
+knots = [];
 edf_labels = {'E1','M2','E2','ECG II','M1'};
 [edf_idx, edf_status] = unique_indices({signal_headers.signal_labels}, edf_labels);
 duration = (segment.edf_end_sample - segment.edf_start_sample) / edf_input.trigger_Fs;
@@ -31,7 +38,11 @@ if nargin < 8 || isempty(resampled)
     hd_pairs = {[1 2], [1 3], [4 5], [4 5]};
     data = eeg_input.EEG.data;
     first = segment.eeg_start_sample;
-    [source_offset, hd_rate] = hd_sample_map(segment,duration);
+    if pooling
+        [source_offset, hd_rate, knots, gaps] = hd_sample_map(segment,duration,pool.timing);
+    else
+        [source_offset, hd_rate] = hd_sample_map(segment,duration);
+    end
     bounds = [first segment.eeg_end_sample];
 else
     labels = {'VEOGL','M2','Fp2','Lm-Rm'};
@@ -44,7 +55,7 @@ else
     % Leave the high-pass filter transients and zero-filled edges out.
     bounds = resampled.valid_range + [60 -60]*fs;
 end
-if nargin < 10
+if nargin < 10 || (pooling && isempty(window_sec))
     window_sec = physiology_window_seconds(segment);
 else
     assert(isscalar(window_sec) && ismember(window_sec,[10 20]), ...
@@ -70,7 +81,7 @@ n = numel(centers);
 % Coarse restart advances change only where we read the original HD
 % samples. All peak tests and the subsequent fit use the ordinary radius.
 offsets = repmat(source_offset,n,1);
-if (nargin<8 || isempty(resampled)) && isfield(edf_input,'wide_outage_sec')
+if ~pooling && (nargin<8 || isempty(resampled)) && isfield(edf_input,'wide_outage_sec')
     post = start_sec+centers>=edf_input.wide_outage_sec(2);
     offsets(post) = source_offset+hd_rate*edf_input.coarse_sec;
 end
@@ -78,13 +89,32 @@ pairs = physiology_pairs();
 edf_pairs = {[1 2], [1 3], 4, [5 2]};
 low = [4 4 5 4];
 min_r = [0.20 0.20 0.15 0.20];
+if pooling
+    [known,idx] = ismember(pool.pairs(:).',pairs);
+    assert(all(known) && numel(unique(idx))==numel(idx), ...
+        'measure_physiology_lags:InvalidPairs','Expected distinct physiological pairs.')
+    pairs = pairs(idx);
+    hd_pairs = hd_pairs(idx);
+    edf_pairs = edf_pairs(idx);
+    low = low(idx);
+    interior = true(n,1);
+    if isempty(resampled)
+        interior = pool_interior(centers,padded_half,duration,start_sec,edf_input, ...
+            source_offset,hd_rate,knots,gaps,diff(bounds));
+    end
+end
 np = numel(pairs);
 windows = table(repelem(centers,np,1), repmat(pairs(:),n,1), ...
     nan(n*np,1), nan(n*np,1), nan(n*np,1), nan(n*np,1), ...
     repmat("unavailable",n*np,1),false(n*np,1),zeros(n*np,1), 'VariableNames', ...
     {'time_sec','pair','delay_sec','peak_r','competitor','nearby_peak','status', ...
     'masked','retained_fraction'});
-if isfield(edf_input,'wide_outage_sec')
+if pooling
+    count = zeros(n*np,1);
+    sums = zeros(n*np,2*search_samples+1);
+    stats = table(windows.time_sec,windows.pair,count,sums,sums,sums,count,count, ...
+        'VariableNames',{'time_sec','pair','n','sx','sxx','sxy','sy','syy'});
+elseif isfield(edf_input,'wide_outage_sec')
     windows.coarse_sec = edf_input.coarse_sec*(start_sec+windows.time_sec>=edf_input.wide_outage_sec(2));
 end
 rates = nan(size(edf_idx));
@@ -130,8 +160,10 @@ for p = 1:np
     if n == 0 || ~available
         continue
     end
-    [hsos,hgain] = band_filter(low(p),hd_rate);
-    [esos,egain] = band_filter(low(p),rate);
+    if ~pooling
+        [hsos,hgain] = band_filter(low(p),hd_rate);
+        [esos,egain] = band_filter(low(p),rate);
+    end
     hd_fir = [];
     for w = 1:n
         row = np*(w-1)+p;
@@ -139,9 +171,15 @@ for p = 1:np
         t = centers(w);
         source_offset = offsets(w);
         % All indices below are zero-based until the actual array lookup.
-        k0 = ceil(source_offset + (t-padded_half)*hd_rate);
-        k1 = floor(source_offset + (t+padded_half)*hd_rate);
-        if first+k0 < bounds(1) || first+k1 > bounds(2)
+        if isempty(knots)
+            k0 = ceil(source_offset + (t-padded_half)*hd_rate);
+            k1 = floor(source_offset + (t+padded_half)*hd_rate);
+        else
+            span = interp1(knots(:,1),knots(:,2),t+[-padded_half padded_half]);
+            k0 = ceil(span(1));
+            k1 = floor(span(2));
+        end
+        if (pooling && ~interior(w)) || first+k0 < bounds(1) || first+k1 > bounds(2)
             windows.status(row) = "edge";
             quality{p}.status(inputs) = "edge";
             continue
@@ -171,19 +209,33 @@ for p = 1:np
         if numel(e) == 2
             y = y-clinical(2,:);
         end
-        if recover
+        if recover || pooling
             if isempty(hd_fir)
-                hd_fir = recovery_filter(hd_rate);
-                edf_fir = recovery_filter(rate);
+                hd_fir = recovery_filter(low(p),hd_rate);
+                edf_fir = recovery_filter(low(p),rate);
             end
-            windows.masked(row) = true;
-            position = source_offset + ((t-half) + ...
-                (-search_samples:window_sec*fs-1+search_samples)/fs)*hd_rate - k0;
-            [r,lags,retained,reason] = masked_lags(x,y,rail,hd_fir,edf_fir, ...
-                position,rate,fs,search_samples);
+            windows.masked(row) = recover;
+            grid = (t-half) + (-search_samples:window_sec*fs-1+search_samples)/fs;
+            if isempty(knots)
+                position = source_offset + grid*hd_rate - k0;
+            else
+                position = interp1(knots(:,1),knots(:,2),grid) - k0;
+            end
+            [r,lags,retained,reason,moments] = masked_lags(x,y,rail,hd_fir,edf_fir, ...
+                position,rate,fs,search_samples,recover,pooling);
             windows.retained_fraction(row) = retained;
             if reason ~= "ok"
                 windows.status(row) = reason;
+                continue
+            end
+            if pooling
+                stats.n(row) = moments.n;
+                stats.sx(row,:) = moments.sx;
+                stats.sxx(row,:) = moments.sxx;
+                stats.sxy(row,:) = moments.sxy;
+                stats.sy(row) = moments.sy;
+                stats.syy(row) = moments.syy;
+                windows.status(row) = "pooled";
                 continue
             end
         else
@@ -236,6 +288,32 @@ end
 channel_quality = vertcat(quality{:});
 end
 
+function interior = pool_interior(t,pad,duration,start_sec,edf,offset,rate,knots,gaps,span)
+% Require the same 60 s margin from supported output edges as at delivery.
+% Clinical gaps inside a segment only exclude windows touching the gap.
+limits = [0 duration];
+if isfield(edf,'wide_outage_sec') && ~isempty(edf.wide_outage_sec)
+    edge = ceil(edf.wide_outage_sec*edf.Fs)-round(start_sec*edf.Fs);
+    if edge(1)<=0
+        limits(1) = max(0,edge(2)/edf.Fs);
+    elseif edge(2)>round(duration*edf.Fs)
+        limits(2) = min(duration,(edge(1)-1)/edf.Fs);
+    end
+end
+left = t-pad-60;
+right = t+pad+60;
+interior = left>=limits(1) & right<=limits(2);
+if isempty(knots)
+    interior = interior & offset+left*rate>=0 & offset+right*rate<=span;
+else
+    interior = interior & interp1(knots(:,1),knots(:,2),left)>=0 & ...
+        interp1(knots(:,1),knots(:,2),right)<=span;
+    for gap = gaps'
+        interior = interior & (t+pad<=gap(1) | t-pad>=gap(2));
+    end
+end
+end
+
 function [indices, status] = unique_indices(labels, requested)
 indices = zeros(size(requested));
 status = repmat("ok",size(requested));
@@ -256,20 +334,21 @@ function [sos,g] = band_filter(low,rate)
 [sos,g] = zp2sos(z,p,k);
 end
 
-function b = recovery_filter(rate)
+function b = recovery_filter(low,rate)
 % Centered FIR with at most 125 ms support on either side. Remove residual
 % DC gain from the short windowed bandpass so common offsets cannot leak.
 radius = floor(rate/8);
 taper = hamming(2*radius+1).';
-b = fir1(2*radius,[4 30]/(rate/2),taper);
+b = fir1(2*radius,[low 30]/(rate/2),taper);
 b = b - sum(b)*taper/sum(taper);
 end
 
-function [r,lags,fraction,reason] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius)
+function [r,lags,fraction,reason,moments] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius,recover,pooling)
 % Keep the same EDF samples for every hypothesis. HD has an extra search
 % radius of context on each side, inside the existing 3 s of padding.
 r = [];
 lags = [];
+moments = [];
 reason = "bad signal";
 guard = (numel(eb)-1)/2;
 clean = ~movmax(any(rail,1),[guard guard]);
@@ -277,7 +356,7 @@ central = 1+3*rate:numel(y)-3*rate;
 native = clean(central);
 keep = native(1:rate/fs:end);
 fraction = mean(keep);
-if fraction < 0.5 || mean(abs(y(central(native))) >= 1000) > 0.02
+if fraction < 0.5 || (recover && mean(abs(y(central(native))) >= 1000) > 0.02)
     return
 end
 
@@ -305,7 +384,12 @@ if any(energy < (numel(y)-1)*1e-12)
     return
 end
 [xy,lags] = xcorr(x,fixed,radius);
-r = xy./sqrt(energy*sum(y.^2));
+if pooling
+    moments = struct('n',numel(y),'sx',sx,'sxx',sxx,'sxy',xy, ...
+        'sy',sum(y),'syy',sum(y.^2));
+else
+    r = xy./sqrt(energy*sum(y.^2));
+end
 reason = "ok";
 end
 

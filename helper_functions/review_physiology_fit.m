@@ -24,7 +24,7 @@ if isscalar(timing.support) && (timing.reference=="ECG" || isempty(timing.partia
         "Insufficient corroboration for automatic alignment.";
 end
 if timing.review_required
-    fprintf('  *** HUMAN REVIEW REQUIRED *** %s\n',timing.review_reason)
+    fprintf('  Ordinary windows require further corroboration. %s\n',timing.review_reason)
 end
 if any(report.role=="ECG bias")
     fprintf('  *** ECG disagrees with Mastoid. Shared EOG measurements favor Mastoid. ***\n')

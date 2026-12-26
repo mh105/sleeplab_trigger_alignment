@@ -32,7 +32,8 @@ continuous segment to estimate its clock offset and rate.
 One recording-wide clock aligns HD-EEG to the original clinical waveforms.
 The pipeline tests all four physiological comparisons and prefers native
 HD `Lm − Rm` against the original EDF `M1 − M2`. Automatic alignment needs
-corroboration. An ECG-only fit stops for review at any offset.
+corroboration. If only one clock passes, a second comparison may still
+confirm it by pooling waveforms. ECG by itself always stops for review.
 It uses a shared drift and an initial offset. A simultaneous clinical EDF
 flatline can qualify for a verified offset change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
@@ -1074,11 +1075,12 @@ search range or prediction checks cannot be recycled as partial support.
   Only the reference determines offset and drift. A persistent disagreement
   exceeding 15 ms in the same direction in at least 80% of distributed
   observations stops alignment.
-- If **ECG is the only qualifying full fit**, Step 4 always records
-  `fit_physiology_alignment:ECGOnlyReviewRequired`, including at zero
-  offset. Sparse comparisons cannot clear this hold. A single mastoid or
-  EOG fit without corroboration also stops for review. The timing plots,
-  comparison table and diagnostic model are retained before resampling.
+- If **ECG is the only qualifying full fit**, sparse accepted windows
+  alone cannot clear the hold. Step 4 requires pooled confirmation from
+  another comparison at any offset. If it is missing, the error remains
+  `fit_physiology_alignment:ECGOnlyReviewRequired`. A single mastoid or
+  EOG fit without ordinary or pooled support also stops for review.
+  The plots, comparison table and model remain available for inspection.
 - An ECG waveform can have a reproducible timing bias. When Mastoid
   and ECG disagree, only a corroborating EOG comparison can resolve
   the conflict in favor of Mastoid. Require simultaneous measurements
@@ -1095,9 +1097,50 @@ search range or prediction checks cannot be recycled as partial support.
   This designation describes relative timing and cannot identify which
   hardware or waveform property caused the discrepancy.
 
-These are provisional review thresholds. The `support` field lists agreeing
-full fits and `partial_support` lists the additional qualifying comparisons.
-A review candidate is retained for inspection with `review_required` set.
+#### Pool weak waveforms for corroboration
+
+Only a hold for missing corroboration triggers this fallback. After all
+other Step 4 checks pass, freeze the selected offset, drift, local rate
+changes and restart shifts. [Remeasure](helper_functions/measure_physiology_lags.m)
+other comparisons with insufficient coverage on this clock. A comparison
+that failed a fit check stays excluded. Pooling cannot select the clock,
+move a boundary, resolve a disagreement or replace either full fit required
+after a wide search.
+
+1. Keep the original disjoint window grid, usable limits, signal quality
+   screens, clipping masks and filter guards. Reserve 60 s of supported
+   output at each segment edge. ECG requires a decided segment polarity.
+   Combine signed sample products at **every** lag across ±2.5 s using
+   only retained samples. Each window contributes in proportion to its
+   samples and signal energy. No products span a gap.
+2. [Test progressively longer blocks](helper_functions/pool_physiology_evidence.m).
+   Divide the elapsed usable span into 80, 40, 20 and 10 equal parts,
+   splitting each at segment boundaries. Then test whole segments and
+   finally combine segments. Keep clinical restart eras separate throughout.
+   Require at least ten usable windows, coverage in the first and last
+   fifths, at least three tenths containing two or more observations each
+   and at least four windows per clinical era. In each era, independently
+   pool its first and last thirds by elapsed time, with at least two
+   windows each. Require peaks of the same polarity as the chosen blocks,
+   within 15 ms of zero and within 10 ms of each other. This guards against
+   one event near the middle dominating both halves of a long block.
+3. A block needs at least four windows. Find the largest absolute
+   correlation across the full search. Reject an edge peak or a competing
+   local maximum 15–150 ms away reaching 90% of its magnitude. The peak
+   must be at least twice the strongest competitor beyond 150 ms.
+   Repeat the search in each chronological half with a minimum ratio of
+   1.5. All three peaks must have the same sign, lie within 15 ms of zero
+   and span at most 10 ms. These reproducibility checks allow weak pooled
+   correlations. Ordinary window correlation thresholds remain unchanged.
+4. Select the finest scale where **every nonempty block** confirms the
+   clock. A reproducible outlying peak or inconsistent confirmed polarity
+   at any scale blocks alignment, even if the whole night agrees. Without
+   any qualifying comparison the original review hold remains.
+
+The thresholds are provisional. The `support` field lists agreeing full
+fits, `partial_support` lists qualifying shared-window comparisons and
+`pool.support` lists confirming pooled waveforms when pooling ran.
+Unresolved candidates keep `review_required` set.
 
 #### Look for contradictory local evidence
 
@@ -1189,6 +1232,7 @@ recording-wide results.
 | --- | --- |
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
+| `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
 | `_ecg_checks.csv`, `_delivered_ecg_checks.csv` | For disputed unstable ECG, the corroborating EOG comparison, local counts, distance to the nearest shared window in seconds and outcome at each time |
@@ -1444,6 +1488,11 @@ represented for each other full fit. The 95th percentile absolute change
 from its expected residual must be at most 15 ms. This checks preservation
 of any observed lead bias. A required partial comparison or the EOG
 evidence used to resolve an ECG disagreement must survive delivery.
+For pooled evidence, remeasure the resampled waveform with the original
+window membership and retained sample counts. Each supporting comparison
+must confirm the same blocks at the same scale and polarity. The peak
+in each selected block must reproduce within 10 ms. A new comparison
+cannot replace lost evidence.
 
 For an isolated temporary change, [verify local delivery](helper_functions/verify_drift_zone.m)
 using the same pair, time scale and polarity. Verify the two-minute flanks,
