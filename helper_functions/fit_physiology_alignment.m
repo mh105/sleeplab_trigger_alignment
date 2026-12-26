@@ -117,8 +117,13 @@ for p = 1:numel(pairs)
         end
         assert(consistency >= 0.8,'fit_physiology_alignment:UnstablePolarity', ...
             '%s has inconsistent %s peak polarity.',label,pairs(p))
-        [model(p,:),cv95(p),bin_medians(:,p),local_errors(p,:)] = ...
+        [model(p,:),cv95(p),bin_medians(:,p),local_errors(p,:),errors] = ...
             validate_fit(t,y,bin,limits,label,pairs(p));
+        if pairs(p)=="ECG"
+            % Preserve the signed out-of-fold errors on their original grid.
+            % A later scalp calibration must never refit the ECG folds.
+            ecg_holdout = table(subset.time_sec,errors,'VariableNames',{'time_sec','error_sec'});
+        end
     catch exception
         if ~startsWith(exception.identifier,'fit_physiology_alignment:')
             rethrow(exception)
@@ -161,6 +166,9 @@ timing = struct('offset_sec',offset,'drift_sec_per_sec',drift,'usable_sec',usabl
     'accepted_counts',counts,'pair_status',pair_status,'pair_failure_id',pair_failure_id, ...
     'held_out_p95_sec',cv95,'pair_models_sec',model(:,1:2));
 timing.zones = zones;
+if timing.reference=="ECG"
+    timing.ecg_holdout = ecg_holdout;
+end
 if ~isempty(restarts)
     restarts.shift_sec = line(3:end)';
     timing.restarts = restarts;
@@ -204,7 +212,7 @@ covered = numel(t) >= limits.min_windows && numel(populated) >= limits.min_bins 
     populated(1) == 1 && populated(end) == 10 && max(diff([0;sort(t);1])) <= limits.max_gap;
 end
 
-function [line,p95,medians,local_p95] = validate_fit(t,y,bin,limits,label,pair)
+function [line,p95,medians,local_p95,residual] = validate_fit(t,y,bin,limits,label,pair)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
 % Split a bin straddling an EDF restart, but hold out the entire bin
