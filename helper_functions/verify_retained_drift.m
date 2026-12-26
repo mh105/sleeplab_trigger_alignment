@@ -5,6 +5,7 @@ function [probes,issue] = verify_retained_drift(probes,windows,fit,confirmed)
 % Candidate times are segment-local. Evaluate the fit in recording time.
 issue = [];
 delivery = nargin>=4;
+original = probes; % Hold out overlapping failures together, independent of loop order.
 for k = 1:numel(probes)
     p = probes{k};
     if delivery
@@ -36,8 +37,17 @@ for k = 1:numel(probes)
         else
             matched = true(height(w),1);
         end
-        q = check_contrast(c,w,relative(use),r,matched);
+        [q,peak_only] = check_contrast(c,w,relative(use),r,matched);
         q.gap = [];
+        q.secondary = [];
+        if ~delivery && peak_only
+            [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r);
+            if ~isempty(q.secondary)
+                q.status = "within tolerance";
+            elseif reason~=""
+                q.status = reason;
+            end
+        end
         previous = [];
         if delivery, previous = p.retention(j).gap; end
         if q.status=="check gap"
@@ -58,6 +68,13 @@ for k = 1:numel(probes)
                 '%d/%d usable, %d independent centers selected, max spacing %.1f s.\n'], ...
                 g.anchors_sec,nnz(g.windows.usable),height(g.windows), ...
                 nnz(g.windows.selected),g.max_spacing_sec)
+        end
+        if ~isempty(q.secondary)
+            a = q.secondary;
+            fprintf(['    WARNING: %s exceeds the common clock residual limit. ' ...
+                'Withholding %.2f to %.2f min gives a %.2f ms peak against its own fit. ' ...
+                'Common clock confirmed by %s.\n'],c.pair,a.interval_sec/60, ...
+                1000*a.max_abs_sec,strjoin(a.witnesses,', '))
         end
         if q.status~="within tolerance" && isempty(issue)
             issue = MException('fit_physiology_alignment:UnresolvedChange', ...
@@ -83,7 +100,8 @@ for k = 1:numel(probes)
 end
 end
 
-function q = check_contrast(c,w,t,r,matched)
+function [q,peak_only] = check_contrast(c,w,t,r,matched)
+peak_only = false;
 q.tested = numel(t);
 q.pair = c.pair;
 q.center_sec = c.center_sec;
@@ -107,6 +125,8 @@ elseif any(q.count<3) || numel(t)<0.8*q.tested || any(diff(t)<=0)
     q.status = "Insufficient matched windows around the proposed change";
 elseif any(~isfinite(r),'all') || any(q.max_abs_sec>0.015) || any(abs(q.flank_sec)>0.015)
     q.status = "Residual delay or flank change exceeds 15 ms";
+    peak_only = all(isfinite(r),'all') && all(abs(q.flank_sec)<=0.015) && ...
+        any(q.max_abs_sec>0.015) && q.max_gap_sec<=180;
 elseif nnz(gaps>180)>1 || q.max_gap_sec>240
     q.status = compose("Multiple gaps over 180 s or gap too large (maximum %.1f s)",q.max_gap_sec);
 elseif q.max_gap_sec>180
