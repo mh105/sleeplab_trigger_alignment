@@ -37,7 +37,9 @@ for k = 1:numel(probes)
         else
             matched = true(height(w),1);
         end
-        [q,peak_only] = check_contrast(c,w,relative(use),r,matched);
+        bias = zeros(height(w),1);
+        if c.pair=="ECG", bias = expected_ecg_bias(fit,w); end
+        [q,peak_only] = check_contrast(c,w,relative(use),r,matched,bias);
         q.gap = [];
         q.secondary = [];
         prior = [];
@@ -71,6 +73,10 @@ for k = 1:numel(probes)
             'max flank difference %.2f ms. %s\n'],c.pair,c.segment,c.center_sec/60, ...
             sum(q.count),q.tested,q.count,q.max_gap_sec,1000*max(q.max_abs_sec), ...
             1000*max(abs(q.flank_sec)),q.status)
+        if any(bias)
+            fprintf('    Raw ECG peak %.2f ms. Position predictions apply only to the peak check.\n', ...
+                1000*max(q.raw_max_abs_sec))
+        end
         if ~isempty(q.gap)
             g = q.gap;
             fprintf(['    WARNING: Short windows for coverage only, %.1f to %.1f s. ' ...
@@ -109,7 +115,7 @@ for k = 1:numel(probes)
 end
 end
 
-function [q,peak_only] = check_contrast(c,w,t,r,matched)
+function [q,peak_only] = check_contrast(c,w,t,r,matched,bias)
 peak_only = false;
 q.tested = numel(t);
 q.pair = c.pair;
@@ -123,8 +129,13 @@ q.count = [nnz(left) nnz(~left & ~right) nnz(right)];
 gaps = diff(w.local_sec(matched));
 q.max_gap_sec = max([0;gaps]);
 q.max_abs_sec = nan(1,size(r,2));
+q.raw_max_abs_sec = q.max_abs_sec;
 q.flank_sec = q.max_abs_sec;
-if ~isempty(t), q.max_abs_sec = max(abs(r),[],1); end
+if ~isempty(t)
+    q.raw_max_abs_sec = max(abs(r),[],1);
+    q.max_abs_sec = max(abs(r-bias(matched)),[],1);
+end
+% Never subtract a position change from the observed flank contrast.
 if any(left) && any(right)
     q.flank_sec = median(r(right,:),1)-median(r(left,:),1);
 end

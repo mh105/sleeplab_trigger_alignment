@@ -42,15 +42,28 @@ usable_duration = diff(usable_sec);
 n = nnz(matched);
 residual = after.delay_sec(matched);
 p95 = NaN;
+raw_p95 = NaN;
+position = isfield(timing,'ecg_position') && timing.ecg_position.active;
+if position
+    [expected,code] = expected_ecg_bias(timing,before(candidates,:));
+    retained = matched(candidates);
+end
 if n > 0
     errors = sort(abs(residual));
+    raw_p95 = errors(ceil(0.95*n));
+    if position
+        errors = sort(abs(residual-expected(retained)));
+    end
     p95 = errors(ceil(0.95*n));
 end
 delivery = struct('reference',reference,'tested',nnz(candidates),'matched',n, ...
-    'median_sec',median(residual),'p95_abs_sec',p95);
+    'median_sec',median(residual),'p95_abs_sec',raw_p95,'validation_p95_sec',p95);
 fprintf(['  %s delivered %s: %d/%d interior measurements confirmed. Median ' ...
     'delay %+.2f ms, absolute p95 %.2f ms.\n'],label,reference,n,nnz(candidates), ...
-    1000*delivery.median_sec,1000*p95)
+    1000*delivery.median_sec,1000*raw_p95)
+if position
+    fprintf('  Delivered ECG p95 against frozen position predictions %.2f ms (limit 15 ms).\n',1000*p95)
+end
 if n < max(10,0.8*nnz(candidates)) || min(t) > usable_duration*0.2 || ...
         max(t) < usable_duration*0.8
     failure = MException('verify_physiology_alignment:InsufficientEvidence', ...
@@ -59,7 +72,19 @@ if n < max(10,0.8*nnz(candidates)) || min(t) > usable_duration*0.2 || ...
         label,reference,n,nnz(candidates));
 elseif ~isfinite(p95) || p95 > 0.015
     failure = MException('verify_physiology_alignment:ResidualDelay', ...
-        '%s delivered %s absolute p95 exceeds 15 ms.',label,reference);
+        '%s delivered %s absolute prediction error p95 exceeds 15 ms.',label,reference);
+elseif position
+    % A short position episode could disappear or slip while the full
+    % recording still passes. Keep the original interior denominator.
+    for state = unique(code(isfinite(code)))'
+        use = code==state;
+        err = sort(abs(residual(use(retained))-expected(use & retained)));
+        if numel(err)<.8*nnz(use) || err(ceil(.95*numel(err)))>.015
+            failure = MException('verify_physiology_alignment:ECGPosition', ...
+                'Position %g lost ECG coverage or exceeds 15 ms prediction error.',state);
+            break
+        end
+    end
 end
 if isfield(timing,'corroboration')
     [report,issue] = corroborate_physiology(confirmed,timing);

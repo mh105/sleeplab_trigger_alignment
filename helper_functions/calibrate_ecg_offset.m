@@ -42,7 +42,7 @@ for pair = pairs(priority)
     elseif min(c.first_gain_ms,c.last_gain_ms)<1
         c.reason = "Insufficient improvement in withheld halves";
     else
-        c.reason = check_adjustment(c.candidate_ms,b,fit,windows);
+        [c.reason,fit] = check_adjustment(c.candidate_ms,b,fit,windows,pair);
         if c.reason==""
             c.adjustment_ms = c.candidate_ms;
             c.reason = "Applied";
@@ -54,7 +54,7 @@ end
 fit.ecg_calibration = c;
 end
 
-function reason = check_adjustment(delta,b,fit,windows)
+function [reason,fit] = check_adjustment(delta,b,fit,windows,source)
 reason = "";
 % Every selected waveform must favor the adjustment, including each
 % clinical era's independently pooled outer thirds. Retain the 15 ms gate.
@@ -95,11 +95,17 @@ end
 if isfield(fit,'restarts') && ~isempty(fit.restarts)
     knots = [knots(:);fit.restarts.gap_start_sec;fit.restarts.gap_end_sec];
 end
-if ~isfinite(bound) || bound+abs(delta)/1000>0.015
+if ~isfinite(bound) || bound>0.015
     reason = "Insufficient ECG holdout margin";
 elseif any(abs(physiology_delay(fit,knots)+delta/1000)>physiology_search_seconds()-0.050)
     reason = "Insufficient search margin";
 elseif isfield(fit,'boundary_errors_sec') && any(abs(fit.boundary_errors_sec+delta/1000)>0.015)
     reason = "Insufficient drift boundary margin";
+elseif bound+abs(delta)/1000>0.015
+    reason = "Insufficient ECG holdout margin";
+    if isfield(fit,'ecg_position') && ~isfield(fit,'local_holdout_p95_sec')
+        fit.ecg_position = validate_ecg_bias(fit,b(b.pair==source,:),delta/1000);
+        if fit.ecg_position.active, reason = ""; end
+    end
 end
 end
