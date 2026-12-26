@@ -5,6 +5,10 @@ function [result,issue] = pool_physiology_evidence(samples,fit,fs,prior)
 % for contradictions even when an entire recording would agree.
 delivery = nargin >= 4;
 issue = [];
+adjustment = 0;
+if delivery && isfield(fit,'ecg_calibration')
+    adjustment = fit.ecg_calibration.adjustment_ms;
+end
 keys = {'pair','segment','time_sec'};
 if delivery
     assert(isequal(samples(:,keys),prior.windows(:,keys)), ...
@@ -37,10 +41,17 @@ for pair = pooled_physiology_pairs(fit)
         if required && ~changed && ~conflict
             old = prior.blocks(prior.blocks.pair==pair & prior.blocks.selected,:);
             use = blocks.level==old.level(1);
-            if ~all(blocks.status(use)=="confirmed" & blocks.thirds_agree(use)) || ...
+            % The saved blocks were measured on the original ECG clock.
+            % A change in HD advance subtracts from every residual delay.
+            expected = old.delay_ms-adjustment;
+            if ~isequal(blocks.start_sec(use),old.start_sec) || ...
+                    ~isequal(blocks.end_sec(use),old.end_sec) || ...
+                    ~all(blocks.status(use)=="confirmed" & blocks.thirds_agree(use)) || ...
                     ~isequal(sign(blocks.peak_r(use)),sign(old.peak_r)) || ...
-                    any(abs(blocks.delay_ms(use)-old.delay_ms)>10)
+                    any(abs(blocks.delay_ms(use)-expected)>10)
                 if isempty(issue), issue = lost(pair,'peak changed after resampling'); end
+            elseif adjustment~=0 && ~reproduced(old,blocks.delay_ms(use),fit)
+                if isempty(issue), issue = lost(pair,'ECG offset improvement did not reproduce'); end
             else
                 blocks.selected(use) = true;
             end
@@ -56,6 +67,20 @@ if delivery && isempty(issue) && ~all(ismember(prior.support,result.support))
 elseif isempty(issue) && isempty(result.support)
     issue = MException('pool_physiology_evidence:InsufficientEvidence', ...
         'No secondary signal provided reproducible pooled timing evidence.');
+end
+end
+
+function yes = reproduced(old,delivered,fit)
+% A missing adjustment can be smaller than the ordinary 10 ms tolerance.
+% Confirm its signed size and an actual improvement on the same samples.
+c = fit.ecg_calibration;
+yes = median(abs(delivered)) < median(abs(old.delay_ms)) && ...
+    abs(median(old.delay_ms-delivered)-c.adjustment_ms)<=min(2,abs(c.adjustment_ms)/2);
+if old.pair(1)==c.source
+    mid = mean(fit.usable_sec);
+    for use = {old.end_sec<mid,old.start_sec>=mid}
+        yes = yes && median(abs(delivered(use{1}))) < median(abs(old.delay_ms(use{1})));
+    end
 end
 end
 

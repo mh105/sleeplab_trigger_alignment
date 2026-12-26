@@ -151,6 +151,26 @@ for w = {lost,reversed,shifted,absent}
 end
 end
 
+function testDeliveryMustReproduceSignedCalibration(testCase)
+[s,fit,fs] = fixture();
+biased = s;
+biased.sxy = circshift(s.sxy,-2,2);
+[prior,issue] = pool_physiology_evidence(biased,fit,fs);
+assertEmpty(testCase,issue)
+fit.ecg_calibration = struct('source',"Mastoid",'adjustment_ms',-10);
+[~,issue] = pool_physiology_evidence(s,fit,fs,prior);
+verifyEmpty(testCase,issue)
+% Unchanged samples, half the shift, and an overshoot can all satisfy
+% the ordinary 10 ms tolerance, but none reproduce the adjustment.
+for samples = [-2 -1 1]
+    wrong = s;
+    wrong.sxy = circshift(s.sxy,samples,2);
+    [~,issue] = pool_physiology_evidence(wrong,fit,fs,prior);
+    assertClass(testCase,issue,'MException')
+    verifyEqual(testCase,issue.identifier,'pool_physiology_evidence:LostCorroboration')
+end
+end
+
 function [s,fit,fs,zero] = fixture(reference)
 if nargin==0, reference = "ECG"; end
 fs = 200;

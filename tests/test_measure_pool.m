@@ -103,6 +103,58 @@ verifyEqual(testCase,verified.support,"Mastoid")
 verifyEqual(testCase,fit.support,"ECG")
 end
 
+function testPooledMastoidCorrectsOnlyECGInterceptAndReproducesAtDelivery(testCase)
+duration = 4260;
+[args,pool,delivered] = fixture(duration);
+fs = args{3}.Fs;
+limits = [0 duration];
+% The clinical mastoid difference lags clinical ECG by two samples.
+% Advancing HD by the entire ECG delay would overshoot the scalp signal.
+stream = RandStream('mt19937ar','Seed',12);
+ecg = args{6}{3};
+args{6}{1} = args{6}{2} + .135*circshift(ecg,2,2) + randn(stream,size(ecg));
+args{2}.EEG.data = circshift(args{2}.EEG.data,fs/2,2);
+ordinary = measure_physiology_lags(args{:});
+ordinary.segment = ones(height(ordinary),1);
+fit = fit_physiology_alignment(ordinary,duration,[]);
+assertEqual(testCase,fit.reference,"ECG")
+assertTrue(testCase,fit.review_required)
+pool.pairs = pooled_physiology_pairs(fit);
+pool.timing = fit;
+[~,~,s] = measure_physiology_lags(args{:},[],limits,[],pool);
+s.segment = ones(height(s),1);
+[prior,issue] = pool_physiology_evidence(s,fit,fs);
+assertEmpty(testCase,issue)
+assertEqual(testCase,prior.support,"Mastoid")
+blocks = prior.blocks(prior.blocks.selected,:);
+assertGreaterThanOrEqual(testCase,height(blocks),10)
+verifyEqual(testCase,median(blocks.delay_ms),-2000/fs,'AbsTol',1)
+fit.pool = prior;
+fit.review_required = false;
+fit = calibrate_ecg_offset(fit,ordinary);
+verifyEqual(testCase,fit.offset_sec,.5-2/fs,'AbsTol',.001)
+verifyEqual(testCase,fit.drift_sec_per_sec,pool.timing.drift_sec_per_sec)
+
+% Both rates are 256 Hz in this fixture. Sample the native difference on
+% the calibrated clock, then independently remeasure both comparisons.
+hd = args{2}.EEG.data(1,:)-args{2}.EEG.data(2,:);
+t = (0:numel(hd)-1)/fs;
+source = t+physiology_delay(fit,t);
+delivered.data = interp1(t,hd,source,'linear',0);
+delivered.valid_range = [find(source>=0,1) find(source<=duration,1,'last')];
+[~,~,d] = measure_physiology_lags(args{:},delivered,limits,[],pool);
+d.segment = ones(height(d),1);
+[verified,issue] = pool_physiology_evidence(d,fit,fs,prior);
+verifyEmpty(testCase,issue)
+assertEqual(testCase,verified.support,"Mastoid")
+verifyLessThan(testCase,median(abs(verified.blocks.delay_ms(verified.blocks.selected))),1.5)
+after = measure_physiology_lags(args{:},delivered,limits);
+after.segment = ones(height(after),1);
+[delivery,~,issue] = verify_physiology_alignment(ordinary,after,fit,duration,[]);
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,delivery.median_sec,2/fs,'AbsTol',.001)
+end
+
 function r = pearson(s)
 n = sum(s.n);
 x = sum(s.sx,1);
