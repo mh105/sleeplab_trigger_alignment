@@ -48,6 +48,25 @@ testCase.addTeardown(@delete,h)
 verifyNumElements(testCase,findall(h,'Type','axes'),3)
 end
 
+function testRetainedSecondaryWarningShowsBothPeakErrorsAndSupport(testCase)
+p = fixture();
+p.status = "retained";
+% The proposal requiring the warning can be part of a merged probe.
+p.retention = struct('pair',{"ECG","EOG_M2"},'max_abs_sec',{.004,.01587}, ...
+    'secondary',[], 'gap',[],'status',"within tolerance");
+p.retention(2).secondary = struct('witnesses',["Mastoid","EOG_bipolar"], ...
+    'interval_sec',[60 300],'max_abs_sec',.01463);
+h = plot_drift_zone(p,[],[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyEqual(testCase,nnz(contains(heading,'WARNING')),1)
+verifyTrue(testCase,any(contains(heading,'Common clock 15.87 ms') & ...
+    contains(heading,'Held-out EOG_M2 fit 14.63 ms')))
+verifyTrue(testCase,any(contains(heading,'1.00 to 5.00 min') & ...
+    contains(heading,'Mastoid, EOG_bipolar')))
+end
+
 function testMastoidLocalFitAndCorroboration(testCase)
 p = fixture();
 p.pair = "Mastoid";

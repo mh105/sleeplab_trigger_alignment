@@ -1011,8 +1011,9 @@ pair, [check the common clock](helper_functions/verify_retained_drift.m)
 using its regular windows in the same segment up to eight minutes on either
 side. Require three or more observations in each five-minute flank and in
 the central six minutes. Normally consecutive centers must be at most 180 s apart.
-The original contrast, every absolute residual and the absolute difference
-between flank medians must each be at most 15 ms.
+The original contrast and the absolute difference between flank medians
+must each be at most 15 ms. Each absolute residual must also be within
+15 ms, with the limited exception for a secondary comparison below.
 
 If the only failure is a single gap over 180 s and at most 240 s, check
 [short-window coverage](helper_functions/check_drift_gap.m) for that pair
@@ -1024,11 +1025,53 @@ Every eligible short-window residual must be within ±15 ms, even for windows
 outside the chosen three. These observations contribute only to coverage.
 They never increase regular counts or support a new slope through this check.
 
+**An isolated secondary peak can trigger a separate check.** Two comparisons
+can have slightly different fitted offsets and drift even when their
+recording-wide fits agree within tolerance. If a secondary comparison
+exceeds the peak residual limit against the selected clock, the pipeline
+can [test its own prediction](helper_functions/check_secondary_drift.m)
+with the disputed interval withheld. This is available only in continuous
+mode, for a comparison with a full agreeing fit and no other failed local
+check. A peak failure on the primary reference still stops alignment.
+The gap exception above cannot be combined with this check.
+
+1. Withhold the entire 16-minute neighborhood, bounded by the usable
+   segment and clinical restart limits. Combine overlapping neighborhoods
+   of the same comparison that contain an excessive peak. Exclude windows
+   touching the withheld interval, including their 3 s filter margins.
+   Repeat the normal fit checks with the original rate changes and restart
+   boundaries fixed. The primary and secondary methods must still qualify
+   and agree. The secondary prediction must be within 15 ms of the applied
+   clock. Its peak error and the difference between its flank medians must
+   both be within 15 ms on the withheld regular windows.
+2. Require the primary and at least one other agreeing full fit to support
+   the common clock locally. Each needs consistent polarity, evidence in
+   both flanks and the center, a regular measurement at every disputed
+   center, and at least two fine measurements within 30 s of each such
+   center. Require 10 or 20 s windows covering at least 80% of the local
+   span, with no spacing above 60 s. Test each width separately.
+3. Other reliable comparisons can veto the exception, including partial
+   support. Check both fine grids and the regular grid. A matching signed
+   proposal in the same group, a residual or flank change above 15 ms, or
+   a change in the same direction of at least 8 ms from the opposite
+   flank at a disputed center blocks the exception. The 8 ms threshold
+   follows the minimum contrast in the initial drift scan.
+
+If the checks pass, retain the original clock and issue a warning. The
+zone plot shows the common-clock peak, held-out peak, omitted interval
+and supporting comparisons. The recording MAT file stores the frozen
+predicted difference and supporting methods and widths in
+`probes{k}.retention(j).secondary`. The field is empty for ordinary cases.
+
 After resampling, require at least 80% of the original accepted observations
 on the regular grid to be confirmed at the same times with the same pair
 and peak sign. Any gap exception must retain its original endpoints and
 pass again using only confirmed short windows at identical centers, widths
-and polarity. A new long gap at delivery requires review. Repeat
+and polarity. A secondary exception requires all original disputed centers
+and the same supporting methods and widths. Subtract the frozen difference
+between the held-out and applied fits from the delivered secondary lags.
+Save the repeated checks in `retention_delivery`. No new peak exception
+can be introduced at delivery. A new long gap requires review. Repeat
 the limits on both original and delivered residuals for these matches.
 Failure stops export. All recording-wide, regional and interruption checks
 still apply. These thresholds are provisional.

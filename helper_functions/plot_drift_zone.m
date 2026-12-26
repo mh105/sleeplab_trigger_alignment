@@ -27,7 +27,20 @@ if probe.status=="accepted" && isfield(probe,'corroborating_pairs') && ~isempty(
     other = names(ismember(pairs,probe.corroborating_pairs));
     details = details + "   |   Also supported by " + strjoin(other,", ");
 end
-title(layout,[string(label);details],'Interpreter','none','FontSize',15)
+heading = [string(label);details];
+if probe.status=="retained" && isfield(probe,'retention') && isfield(probe.retention,'secondary')
+    % A merged probe can include a different proposing pair. Identify the
+    % actual exception and distinguish the held-out check from the clock.
+    for q = reshape(probe.retention,1,[])
+        s = q.secondary;
+        if isempty(s), continue, end
+        heading(end+1,1) = sprintf(['WARNING   |   %s peak residual   |   Common clock %.2f ms' ...
+            '   |   Held-out %s fit %.2f ms'],q.pair,1000*q.max_abs_sec,q.pair,1000*s.max_abs_sec);
+        heading(end+1,1) = sprintf('Fit excludes %.2f to %.2f min   |   Common clock supported by %s', ...
+            s.interval_sec(1)/60,s.interval_sec(2)/60,strjoin(s.witnesses,', '));
+    end
+end
+title(layout,heading,'Interpreter','none','FontSize',15)
 ax = nexttile(layout,[3 1]);
 hold(ax,'on')
 w = probe.before;
