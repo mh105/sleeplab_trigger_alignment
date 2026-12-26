@@ -36,6 +36,8 @@ corroboration. If only one clock passes, a second comparison may still
 confirm it by pooling waveforms. ECG by itself always stops for review.
 When ECG supplies the clock, a stable discrepancy confirmed by pooled
 scalp waveforms can adjust its initial offset. The drift stays fixed.
+Repeated body positions can help predict ECG measurement bias during
+validation. The resampler never applies an offset when the subject turns.
 A simultaneous clinical EDF flatline can qualify for a verified offset
 change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
@@ -1001,9 +1003,10 @@ stable state within three minutes of the turn, excluding 15 s next to the
 turn. A template correlation below 0.95 in either signal produces an
 advisory in the log and figure. This provisional threshold flags possible
 waveform changes that can affect cross-correlation timing. It does not
-establish the cause of a timing change. Position, movement and template
-scores never change the selected correction, exclude observations or
-waive a timing check. Missing channels simply omit the corresponding traces.
+establish the cause of a timing change. These local diagnostics have no
+vote in drift detection or selection. Missing channels simply omit the
+corresponding traces. The recording-wide [ECG validation](#validate-ecg-by-position)
+uses separate measurements from repeated positions.
 
 #### Small changes without a supported local slope
 
@@ -1017,6 +1020,9 @@ the central six minutes. Normally consecutive centers must be at most 180 s apar
 The original contrast and the absolute difference between flank medians
 must each be at most 15 ms. Each absolute residual must also be within
 15 ms, with the limited exception for a secondary comparison below.
+For an ECG calibration with [validated position predictions](#validate-ecg-by-position),
+only the peak residual is scored against the expected ECG measurement.
+The contrast, flank difference and coverage checks always use the raw observations.
 
 If the only failure is a single gap over 180 s and at most 240 s, check
 [short-window coverage](helper_functions/check_drift_gap.m) for that pair
@@ -1217,10 +1223,13 @@ The following thresholds are provisional.
    must both improve and finish within 5 ms of zero. Block and half-block
    residuals must stay within 15 ms. Ordinary supporting comparisons
    must retain or improve their median absolute agreement.
-4. Add the absolute adjustment to the original ECG held-out p95 as a
-   conservative upper bound. Require at most 15 ms globally and for
-   each local restart check. Preserve the search and drift boundary
-   margins and repeat the local timing checks on the proposed clock.
+4. The original ECG fit must pass its 15 ms held-out p95 limit. Add the
+   absolute adjustment to that p95 as a conservative upper bound. If the
+   bound exceeds 15 ms, the [position check](#validate-ecg-by-position)
+   below can evaluate the signed errors for a continuous recording
+   without modeled clinical restarts. Keep every local restart limit,
+   search margin and drift boundary limit. Repeat local timing checks on
+   the proposed clock.
 
 If calibration lacks support, keep the corroborated ECG clock. A failed
 original timing check still stops alignment. Apply an accepted adjustment
@@ -1228,6 +1237,62 @@ once before resampling. The drift, local rate changes, trigger clocks and
 restart shifts stay fixed. The recording MAT file preserves the original
 pair models, holdout statistics and pooled measurements. Its
 `recording_fit.offset_sec` gives the final advance at the first trigger.
+
+#### Validate ECG by position
+
+The [position report](helper_functions/ecg_position_report.m) describes
+ECG timing even when a scalp comparison supplies the recording clock.
+The [window labels](helper_functions/ecg_position_windows.m) use the original
+EDF position sample rate, the first matched trigger of each segment and
+the full 30 or 60 s measurement window. A turn, missing samples or an
+outage inside a window leaves its position unknown. Native code zero is
+valid. The report keeps ECG minus scalp differences at identical centers
+so the common clock cancels. The recording figure shows the observations
+by position and any frozen predictions separately.
+
+**Drift sensitivity.** Compare bin medians within the same position,
+trigger segment and clinical interval after removing any verified ramps
+and restart increments. Each median needs at least three observations.
+Use the median of at least six pairwise slopes from at least two positions
+spanning at least five bin steps. For an ECG reference, a difference
+exceeding 10 ms over the usable span triggers a [scalp comparison](helper_functions/check_ecg_position_drift.m).
+For each supporting pooled method with at least three separate blocks
+in each half, center each slope on one half and predict the other,
+evaluating delays at block midpoints. Keeping the original slope requires
+at least one such method, median absolute errors within 15 ms and at
+least 1 ms improvement over the alternative in both directions for every
+tested method. Otherwise stop for review. This diagnostic never installs
+an alternative slope.
+
+**Prediction on withheld observations.** The [ECG bias check](helper_functions/validate_ecg_bias.m)
+uses the original clock and fixed waveform measurements. Thresholds
+are provisional.
+
+1. For each stable ECG window, withhold its entire position episode and
+   its recording tenth. Estimate the median ECG residual from at least
+   five other windows in the same position, segment and clinical interval.
+   Require at least two episodes with five predictions each for a position,
+   and a reduction of at least 1 ms in median absolute error relative
+   to zero on the original clock.
+2. With the same exclusions, subtract the median residual of at least
+   three disjoint training blocks from the scalp source selected for
+   calibration. This predicts the ECG measurement relative to the scalp
+   signals. The proposed adjustment and resampled measurements do not train
+   the prediction. The original drift and the pooled waveform selection
+   stay fixed throughout this check.
+3. Require a measurable drift sensitivity within 10 ms and predictions
+   for at least 80% of the original ECG observations across at least two
+   position codes. Freeze membership using coverage alone. A failed
+   prediction check vetoes this entire calibration path. Rescore the
+   original signed tenfold errors after the constant adjustment against
+   those predictions. Unknown or unsupported
+   positions still count with an expected residual of zero. Absolute
+   p95 must improve and stay within 15 ms overall and within 15 ms for
+   every predicted code. Missing evidence leaves the ordinary margin in force.
+
+The offset still comes solely from the scalp calibration. Neither the
+position codes nor the ECG predictions enter the sample map, establish
+a drift zone or corroborate an ECG-only recording.
 
 #### Look for contradictory local evidence
 
@@ -1321,6 +1386,10 @@ recording-wide results.
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `_ecg_calibration.csv` | For ECG with pooled support, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
+| `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
+| `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |
+| `_ecg_sensitivity.csv` | Opposite-half scalp prediction errors for materially different drift estimates, when testable |
+| `_delivered_ecg_position.csv` | When active, raw ECG delays, expected biases and scored errors on the confirmed delivery grid |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
 | `_regions.csv`, `_delivered_regions.csv` | Segment and bin checks before and after resampling, in seconds. Missing or unsupported estimates are `NaN` |
 | `_ecg_checks.csv`, `_delivered_ecg_checks.csv` | For disputed unstable ECG, the corroborating EOG comparison, local counts, distance to the nearest shared window in seconds and outcome at each time |
@@ -1566,7 +1635,13 @@ original polarity decision. No second correction is fitted.
 requires 80% of the reference's previously accepted interior windows to
 pass with the same polarity across the recording. At least ten must remain
 with observations in the first and last fifths of the usable span. The
-absolute 95th percentile delay must be at most 15 ms. Regional checks
+95th percentile absolute prediction error must be at most 15 ms. The
+expected delay is zero except for [validated ECG position predictions](#validate-ecg-by-position).
+Reuse these predictions at the same segment and window center without
+refitting. Each predicted position code must also retain 80% of its
+interior observations and meet the 15 ms error limit separately. The
+MAT file retains the raw `delivery.p95_abs_sec` and the scored
+`delivery.validation_p95_sec`. Regional checks
 repeat against zero delay. Leading mode repeats the projection checks on
 confirmed measurements. A failure stops export.
 
@@ -1587,8 +1662,8 @@ After calibration, require lower median absolute residuals for each
 supporting pooled signal in every clinical interval and for the calibration
 source in both halves of the night. In each interval, the median of the
 original minus delivered block delays must reproduce the adjustment
-within 2 ms or half its magnitude, whichever is smaller. The absolute
-ECG p95 limit remains 15 ms. A delivery failure stops export.
+within 2 ms or half its magnitude, whichever is smaller. A delivery
+failure stops export.
 
 For an isolated temporary change, [verify local delivery](helper_functions/verify_drift_zone.m)
 using the same pair, time scale and polarity. Verify the two-minute flanks,
@@ -1900,6 +1975,7 @@ inference, guarded EDF partial-cycle starts, final-validation restarts,
 construction, automatic leading alignment, local physiological timing jumps,
 marker-based attribution, all-trigger fitting and linear-drift validation, per-channel
 screening, clipping masks, signed mastoid, EOG and ECG delays, composition of both clock adjustments,
+position episode holdouts, per-position delivery and scalp drift sensitivity,
 physiology fallback and rejection, sparse segment and time-bin errors,
 EDF elapsed time across interruptions, shared clinical flatlines, cumulative
 offset changes, local evidence around restarts, exact EDF-grid resampling, filter
