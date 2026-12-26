@@ -50,6 +50,19 @@ labels = string(coverage.YTickLabel);
 verifyTrue(testCase,any(contains(labels,'0/0') & contains(labels,'pooled support')))
 end
 
+function testECGAdjustmentDisplaysActualClockAndSource(testCase)
+[w,fit,segments] = example_data();
+fit.ecg_calibration = struct('original_ms',500,'source',"Mastoid",'adjustment_ms',-8,'blocks',20);
+fit.offset_sec = .492;
+h = plot_recording_physiology(w,fit,segments,w,[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+heading = string(layout.Title.String);
+verifyTrue(testCase,any(contains(heading,"Mastoid adjustment -8.00 ms")))
+curve = findall(h,'Type','line','DisplayName','Recording-wide fit');
+verifyEqual(testCase,curve.YData,[492 564],'AbsTol',1e-10)
+end
+
 function testUnstableECGWarningKeepsMeasuredPeaks(testCase)
 [w,fit,segments] = example_data();
 w.pair(1) = "Mastoid";

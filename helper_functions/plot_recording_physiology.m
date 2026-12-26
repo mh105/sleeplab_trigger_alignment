@@ -29,6 +29,15 @@ if has_restarts
     r = timing.restarts;
     heading = [heading; edf_restart_heading(r)];
 end
+if has_fit && isfield(timing,'ecg_calibration')
+    c = timing.ecg_calibration;
+    if c.adjustment_ms~=0
+        heading = [heading; string(sprintf('ECG advance %+.2f ms   |   %s adjustment %+.2f ms   |   %d blocks', ...
+            c.original_ms,c.source,c.adjustment_ms,c.blocks))];
+    else
+        heading = [heading; "ECG offset unchanged   |   " + c.reason];
+    end
+end
 if nargin>=6 && ~isempty(ecg_checks) && all(ecg_checks.supported)
     heading = [heading; "WARNING   |   Unstable ECG polarity   |   Mastoid and EOG support the correction at " + ...
         height(ecg_checks) + " disputed times"];

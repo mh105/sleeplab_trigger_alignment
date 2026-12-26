@@ -75,6 +75,12 @@ end
 
 function testPreserveOriginalSafetyMargins(testCase)
 fit = fixture(8*ones(1,8));
+fit.boundary_errors_sec = [-.008; .008];
+result = calibrate_ecg_offset(fit,table());
+verifyEqual(testCase,result.offset_sec,fit.offset_sec)
+fit.boundary_errors_sec = [-.008; .002];
+result = calibrate_ecg_offset(fit,table());
+verifyEqual(testCase,result.ecg_calibration.adjustment_ms,8)
 fit.local_holdout_p95_sec = repmat(.008,4,3);
 result = calibrate_ecg_offset(fit,table());
 verifyEqual(testCase,result.offset_sec,fit.offset_sec)
@@ -83,6 +89,14 @@ fit.offset_sec = physiology_search_seconds()-.06;
 fit.zones = [120 150 .005;250 280 -.005];
 result = calibrate_ecg_offset(fit,table());
 verifyEqual(testCase,result.offset_sec,fit.offset_sec)
+end
+
+function testFullBipolarSupportIsEligibleOnlyForECGCalibration(testCase)
+fit = fixture(-8*ones(1,8));
+fit.pair_status = ["insufficient coverage";"eligible";"eligible";"failed stability"];
+verifyEqual(testCase,pooled_physiology_pairs(fit),["EOG_M2" "EOG_bipolar"])
+fit.reference = "Mastoid";
+verifyEqual(testCase,pooled_physiology_pairs(fit),"EOG_M2")
 end
 
 function fit = fixture(delays)

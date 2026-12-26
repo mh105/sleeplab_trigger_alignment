@@ -13,7 +13,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % linear change, checked separately within its own time interval.
 % Prefer native Lm-Rm vs EDF M1-M2 and test every available comparison.
 % A lone valid clock can be confirmed by pooling secondary waveforms
-% before and after resampling. Pooling never changes the fitted timing.
+% before and after resampling. For ECG, stable scalp residuals may adjust
+% only the intercept, with separate checks on both halves of the night.
 % An uncorroborated correction stops for review before output substitution.
 % A synchronized clinical flatline can qualify for a verified offset
 % change even inside a continuous trigger segment. Keep the shared drift.
@@ -425,6 +426,7 @@ while ~isempty(candidates) && isempty(failure)
             z(1),z(2),1000*z(3),1000*probe.fit.spread_sec,1000*probe.fit.cv_mae_sec)
     end
 end
+original_probes = probes;
 try
     if isempty(failure)
         [recording_fit,probes,failure,restart_checks] = ...
@@ -466,27 +468,91 @@ if ~isempty(recording_fit)
             end
         end
     end
-    correction = segment_physiology_timing(recording_fit,clock,usable_intervals);
-    % Diagnostic delays use the recentered clock. Both waveform pooling
-    % and final resampling read HD with the full restart step exactly once.
-    sampling = correction;
-    if ~isempty(wide)
-        lookup = recording_fit;
-        lookup.restarts.shift_sec = lookup.restarts.total_shift_sec;
-        sampling = segment_physiology_timing(lookup,clock,usable_intervals);
+    % Check the original model before allowing any pooled adjustment.
+    check_clock = @(fit) check_recording_clock(fit,clock,usable_intervals,pooled, ...
+        matched_segments,measurements,eeg_input,terminal);
+    [checked,failure] = check_clock(recording_fit);
+end
+
+% Pool uncorroborated clocks and test for a stable bias whenever ECG won.
+% The ordinary window decisions, comparison roles and drift stay frozen.
+pool_pairs = strings(1,0);
+if isempty(failure) && (recording_fit.review_required || recording_fit.reference=="ECG")
+    pool_pairs = pooled_physiology_pairs(recording_fit);
+    if ~any(polarities), pool_pairs(pool_pairs=="ECG") = []; end
+    if ~isempty(pool_pairs)
+        fprintf('  Testing pooled waveforms against the fixed %s correction.\n',recording_fit.reference)
+        moments = cell(n_segments,1);
+        for s = 1:n_segments
+            options = struct('pairs',pool_pairs,'timing',checked.sampling(s));
+            [~,~,w] = measure_physiology_lags(matched_segments(s,:),eeg_input,edf_input, ...
+                header_all,signalHeader_all,signalCell_all,channel_overrides,[],usable_intervals(s,:),[],options);
+            moments{s} = pool_windows(w,measurements{s},polarities(s));
+        end
+        [recording_fit.pool,issue] = pool_physiology_evidence( ...
+            recording_physiology_windows(moments,matched_segments,trigger_Fs,usable_intervals), ...
+            recording_fit,edf_Fs);
+        clear moments w
+        report_pool(recording_fit.pool,[recording_base '_pool.csv'])
+        if isempty(issue)
+            recording_fit.review_required = false;
+            recording_fit.review_reason = "";
+            recording_fit.review_id = "";
+        elseif strcmp(issue.identifier,'pool_physiology_evidence:InsufficientEvidence')
+            % An agreeing full fit can already corroborate ECG.
+            pool_pairs = strings(1,0);
+        else
+            failure = issue;
+        end
     end
-    [regions,failure,ecg_checks] = physiology_region_checks(pooled,recording_fit,n_segments);
-    if isempty(failure) && ~isempty(wide)
-        failure = verify_wide_search(pooled,recording_fit,clock.wide_candidate);
+    if isempty(failure) && recording_fit.review_required
+        failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
     end
+end
+if isempty(failure) && recording_fit.reference=="ECG" && ~isempty(pool_pairs)
+    proposed = calibrate_ecg_offset(recording_fit,pooled);
+    c = proposed.ecg_calibration;
+    if c.adjustment_ms~=0
+        % An optional adjustment cannot rescue a failed fit or invalidate
+        % a local constraint. Keep the original if its extra margin is needed.
+        [trial,issue] = check_clock(proposed);
+        if isempty(issue)
+            [trial_probes,issue] = verify_retained_drift(original_probes,pooled,proposed);
+        end
+        if isempty(issue)
+            [trial_restarts,issue] = verify_edf_restarts(pooled,proposed);
+        end
+        if isempty(issue)
+            recording_fit = proposed;
+            checked = trial;
+            probes = trial_probes;
+            if ~isempty(trial_restarts)
+                recording_fit.restart_checks = trial_restarts;
+                writetable(trial_restarts,[recording_base '_restarts.csv'])
+            end
+        else
+            c.adjustment_ms = 0;
+            c.reason = "Original clock retained after " + string(issue.identifier);
+        end
+    end
+    recording_fit.ecg_calibration = c;
+    writetable(struct2table(c),[recording_base '_ecg_calibration.csv'])
+    fprintf(['  ECG calibration (%s), %d %s blocks. Half estimates %+.2f / %+.2f ms, ' ...
+        'held-out gains %+.2f / %+.2f ms. Advance %+.2f ms, adjustment %+.2f ms, final %+.2f ms.\n'], ...
+        c.reason,c.blocks,c.source,c.first_ms,c.last_ms,c.first_gain_ms,c.last_gain_ms, ...
+        c.original_ms,c.adjustment_ms,1000*recording_fit.offset_sec)
+end
+clear original_probes check_clock
+if ~isempty(recording_fit)
+    correction = checked.correction;
+    sampling = checked.sampling;
+    regions = checked.regions;
+    ecg_checks = checked.ecg_checks;
+    terminal = checked.terminal;
     if ~isempty(ecg_checks)
         writetable(ecg_checks,[recording_base '_ecg_checks.csv'])
     end
-    if isempty(failure) && ~isempty(terminal)
-        predicted = terminal.before;
-        predicted.delay_sec = predicted.delay_sec-physiology_delay(correction(end),predicted.time_sec);
-        [terminal.validation,failure] = verify_terminal_drift(terminal.before,predicted, ...
-            terminal.edges,terminal.width_sec,terminal.pair,terminal.witnesses);
+    if ~isempty(terminal) && isfield(terminal,'validation')
         writetable(terminal.validation,[recording_base '_terminal.csv'])
         disp(terminal.validation,false)
     end
@@ -500,10 +566,7 @@ if ~isempty(recording_fit)
 end
 if ~isempty(auxiliary)
     auxiliary_checks = clock.auxiliary;
-    if ~isempty(recording_fit)
-        [auxiliary_checks,issue] = verify_auxiliary_continuity(pooled,recording_fit,clock.auxiliary);
-        if isempty(failure), failure = issue; end
-    end
+    if ~isempty(recording_fit), auxiliary_checks = checked.auxiliary; end
     writetable(auxiliary_checks,[recording_base '_auxiliary.csv'])
     disp(auxiliary_checks,false)
 end
@@ -520,12 +583,8 @@ for s = 1:n_segments
         if range_report.reference_windows(s) == 0
             fprintf('  Projected from the recording-wide clock. No local %s windows.\n',timing.reference)
         end
-        [interruptions,interruption_failure] = detect_physiology_interruptions( ...
-            measurements{s},segment,eeg_input,usable_sec,timing);
+        interruptions = checked.interruptions{s};
         writetable(interruptions,[report_base{s} '_interruptions.csv'])
-        if ~isempty(interruption_failure)
-            failure = interruption_failure;
-        end
     end
     save([report_base{s} '.mat'],'timing','interruptions','-append')
     h = plot_physiology_alignment(measurements{s},timing,segment.edf_duration_sec, ...
@@ -534,38 +593,6 @@ for s = 1:n_segments
         subject_code,4,sprintf('4_seg%02d_physiology',s));
 end
 figure_cleanup = [figure_cleanup timing_figures];
-% Only an otherwise valid, uncorroborated recording can reach this fallback.
-% The primary timing, ordinary window decisions and fit roles stay frozen.
-pool_pairs = strings(1,0);
-if isempty(failure) && recording_fit.review_required
-    pool_pairs = pooled_physiology_pairs(recording_fit);
-    if ~any(polarities), pool_pairs(pool_pairs=="ECG") = []; end
-    if ~isempty(pool_pairs)
-        fprintf('  Testing pooled waveforms against the fixed %s correction.\n',recording_fit.reference)
-        moments = cell(n_segments,1);
-        for s = 1:n_segments
-            options = struct('pairs',pool_pairs,'timing',sampling(s));
-            [~,~,w] = measure_physiology_lags(matched_segments(s,:),eeg_input,edf_input, ...
-                header_all,signalHeader_all,signalCell_all,channel_overrides,[],usable_intervals(s,:),[],options);
-            moments{s} = pool_windows(w,measurements{s},polarities(s));
-        end
-        [recording_fit.pool,issue] = pool_physiology_evidence( ...
-            recording_physiology_windows(moments,matched_segments,trigger_Fs,usable_intervals), ...
-            recording_fit,edf_Fs);
-        clear moments w
-        report_pool(recording_fit.pool,[recording_base '_pool.csv'])
-        if isempty(issue)
-            recording_fit.review_required = false;
-            recording_fit.review_reason = "";
-            recording_fit.review_id = "";
-        elseif ~strcmp(issue.identifier,'pool_physiology_evidence:InsufficientEvidence')
-            failure = issue;
-        end
-    end
-    if isempty(failure) && recording_fit.review_required
-        failure = MException(char(recording_fit.review_id),'Human review required. %s',recording_fit.review_reason);
-    end
-end
 if ~isempty(failure)
     if ~isempty(recording_fit) && (failure.identifier==recording_fit.review_id || ...
             strcmp(failure.identifier,'align_recordings:WideSearchReview'))
@@ -883,6 +910,38 @@ for s = 1:n
     [measurements{s},polarities(s)] = filter_ecg_polarity(w);
 end
 [pooled,clock] = recording_physiology_windows(measurements,segments,edf.trigger_Fs,usable);
+end
+
+function [q,failure] = check_recording_clock(fit,clock,intervals,pooled,segments,measurements,eeg,terminal)
+% Evaluate diagnostics on the recentered clock. Pooling and resampling
+% both read HD with the full restart step exactly once.
+q.correction = segment_physiology_timing(fit,clock,intervals);
+q.sampling = q.correction;
+if isfield(clock,'wide_candidate')
+    lookup = fit;
+    lookup.restarts.shift_sec = lookup.restarts.total_shift_sec;
+    q.sampling = segment_physiology_timing(lookup,clock,intervals);
+end
+[q.regions,failure,q.ecg_checks] = physiology_region_checks(pooled,fit,height(segments));
+if isempty(failure) && isfield(clock,'wide_candidate')
+    failure = verify_wide_search(pooled,fit,clock.wide_candidate);
+end
+if isempty(failure) && ~isempty(terminal)
+    predicted = terminal.before;
+    predicted.delay_sec = predicted.delay_sec-physiology_delay(q.correction(end),predicted.time_sec);
+    [terminal.validation,failure] = verify_terminal_drift(terminal.before,predicted, ...
+        terminal.edges,terminal.width_sec,terminal.pair,terminal.witnesses);
+end
+q.terminal = terminal;
+if isfield(clock,'auxiliary')
+    [q.auxiliary,issue] = verify_auxiliary_continuity(pooled,fit,clock.auxiliary);
+    if isempty(failure), failure = issue; end
+end
+for s = 1:height(segments)
+    [q.interruptions{s},issue] = detect_physiology_interruptions( ...
+        measurements{s},segments(s,:),eeg,intervals(s,:),q.correction(s));
+    if ~isempty(issue), failure = issue; end
+end
 end
 
 function w = pool_windows(w,original,polarity)

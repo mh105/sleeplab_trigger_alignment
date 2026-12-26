@@ -14,7 +14,7 @@ if ~isempty(timing)
         roles(found) = evidence.role(row(found));
     end
     if isfield(timing,'pool') && ~timing.review_required
-        roles(ismember(pairs,timing.pool.support)) = "pooled support";
+        roles(ismember(pairs,timing.pool.support) & roles~="agreeing fit") = "pooled support";
     end
     roles(pairs == timing.reference) = "reference";
 end

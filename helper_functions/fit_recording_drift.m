@@ -57,7 +57,9 @@ fit.zone_probes = selected;
 if nargin>=4, fit.trigger_mode = string(trigger_mode); end
 if nargin>=5 && ~isempty(terminal)
     times = terminal.edges;
-    if max(abs(physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times)))>.015
+    difference = physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times);
+    fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
+    if max(abs(difference))>.015
         error('fit_physiology_alignment:LocalDisagreement', ...
             'Terminal drift disagrees with the common correction by more than 15 ms.')
     end
@@ -138,11 +140,14 @@ for pass = 1:5
 end
 % Check the common clock against the local predictions at both boundaries.
 % Also check independent stretches between changes for residual trends.
+fit.boundary_errors_sec = zeros(0,1);
 for j = 1:numel(selected)
     p = probes{selected(j)};
     knots = p.fit.zone(1:2);
     predicted = p.fit.baseline(1)+p.fit.baseline(2)*knots+[0 p.fit.zone(3)];
-    if max(abs(physiology_delay(fit,zones(j,1:2))-predicted))>0.015
+    difference = physiology_delay(fit,zones(j,1:2))-predicted;
+    fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
+    if max(abs(difference))>0.015
         error('fit_physiology_alignment:LocalDisagreement', ...
             'Zone %d disagrees with the common correction by more than 15 ms.',j)
     end

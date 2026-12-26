@@ -93,5 +93,7 @@ if ~isfinite(bound) || bound+abs(delta)/1000>0.015
     reason = "Insufficient ECG holdout margin";
 elseif any(abs(physiology_delay(fit,knots)+delta/1000)>physiology_search_seconds()-0.050)
     reason = "Insufficient search margin";
+elseif isfield(fit,'boundary_errors_sec') && any(abs(fit.boundary_errors_sec+delta/1000)>0.015)
+    reason = "Insufficient drift boundary margin";
 end
 end
