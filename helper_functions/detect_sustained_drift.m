@@ -12,6 +12,26 @@ if isfield(clock,'restarts') && ~isempty(clock.restarts)
 end
 good = windows.status=="accepted" & isfinite(windows.delay_sec) & ...
     windows.time_sec>=clock.usable_sec(1) & windows.time_sec<=clock.usable_sec(2);
+% A locally consistent ECG stretch cannot overrule the segment-wide vote.
+% Apply it once before splitting at occupied zones, restarts or scan edges.
+ecg = windows.pair=="ECG";
+for s = unique(windows.segment(ecg))'
+    rows = ecg & windows.segment==s;
+    if ~ismember('peak_r',windows.Properties.VariableNames)
+        good(rows) = false;
+        continue
+    end
+    if isfield(clock,'ecg_polarity') && ~isempty(clock.ecg_polarity)
+        polarity = clock.ecg_polarity(s);
+    else
+        % Standalone replay may have the original measurements or the
+        % filtered table. Reconstruct the vote on a copy of the full segment.
+        vote = windows(rows,:);
+        vote.status(vote.status=="polarity mismatch") = "accepted";
+        [~,polarity] = filter_ecg_polarity(vote);
+    end
+    good(rows) = good(rows) & polarity~=0 & sign(windows.peak_r(rows))==polarity;
+end
 for k = 1:size(cuts,1)
     good = good & (windows.time_sec<cuts(k,1) | windows.time_sec>cuts(k,2));
 end

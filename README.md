@@ -984,7 +984,9 @@ It compares a continuous ramp with an abrupt step and a straight line on
 withheld contiguous blocks. Two signals must support the same signed change,
 including at least one scalp comparison. The five overlapping rate estimates
 test consistency through the rise or fall. A position-related change in ECG
-alone cannot establish a sustained ramp.
+alone cannot establish a sustained ramp. The scan uses the same ECG
+polarity decision as the rapid detector for each trigger segment. With
+undecided polarity, ECG can neither support nor veto a sustained change.
 
 For an interior change, the provisional search spans 10–90 minutes on a
 two-minute grid. Each signal needs five measurements on each flank and

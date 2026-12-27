@@ -1111,6 +1111,7 @@ for s = 1:n
     [measurements{s},polarities(s)] = filter_ecg_polarity(w);
 end
 [pooled,clock] = recording_physiology_windows(measurements,segments,edf.trigger_Fs,usable);
+clock.ecg_polarity = polarities;
 end
 
 function [q,failure] = check_recording_clock(fit,clock,intervals,pooled,segments,measurements,eeg,terminal)
