@@ -18,6 +18,12 @@ for k = 1:numel(probes)
         zones(end+1,:) = p.fit.zone+[clock.start_sec(s) clock.start_sec(s) 0]; %#ok<AGROW>
     end
 end
+% Both recording boundaries are probed before the interior. Preserve
+% probe-to-zone correspondence when restoring chronological order.
+if ~isempty(selected)
+    [zones,order] = sortrows(zones,1);
+    selected = selected(order);
+end
 % Terminal pieces are already continuous and validated together. They
 % have no following ordinary flank for the alternating amplitude update.
 if nargin>=5 && ~isempty(terminal)
@@ -133,6 +139,9 @@ for pass = 1:5
     for j = 1:numel(selected)
         idx = fast(j);
         p = probes{selected(j)};
+        % The one-sided solver has already validated this increment.
+        % There is no second ordinary flank for an amplitude update.
+        if isfield(p,'edge'), continue, end
         w = p.before(p.before.status=="accepted",:);
         u = p.fit.zone(1);
         v = p.fit.zone(2);

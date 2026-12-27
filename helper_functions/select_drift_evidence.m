@@ -4,6 +4,7 @@ function probe = select_drift_evidence(probe)
 % For each pair try the finest resolution first, including individual QRS
 % for ECG. All other measurements can still contradict the selected model.
 [names,priority] = physiology_pairs();
+boundary = isfield(probe,'edge');
 pairs = ["ECG" names names];
 widths = [0.25 10*ones(size(names)) 20*ones(size(names))];
 measurements = cell(size(pairs));
@@ -17,13 +18,17 @@ for i = 1:numel(pairs)
     end
     measurements{i} = w;
     accepted = w.status=="accepted";
-    model = fit_drift_zone(w.time_sec(accepted),w.delay_sec(accepted),widths(i));
+    if boundary
+        model = boundary_fit(w.time_sec(accepted),w.delay_sec(accepted),widths(i),probe);
+    else
+        model = fit_drift_zone(w.time_sec(accepted),w.delay_sec(accepted),widths(i));
+    end
     if any(accepted) && abs(mean(sign(w.peak_r(accepted))))<0.8
         model.status = "review";
         model.reason = "Inconsistent polarity in local observations";
         model.corroboration_only = false;
     end
-    if model.status=="linear"
+    if ~boundary && model.status=="linear"
         t = w.time_sec(accepted)-probe.candidate.center_sec;
         if nnz(t < -180)<4 || nnz(t>180)<4 || ...
                 max(diff([-180;t(abs(t)<180);180]))>90
@@ -43,6 +48,9 @@ for preferred = names(priority)
     if ~isempty(idx), break, end
 end
 if isempty(idx)
+    % The edge scan is unconditional. Only a supported change creates
+    % a probe. The ordinary scan still sees every unexplained contrast.
+    if boundary, probe = []; return, end
     % If every informative measurement of the proposing pair is ordinary
     % drift, retain the original path. Insufficient local data never votes.
     possible = pairs==probe.candidate.pair;
@@ -64,7 +72,11 @@ probe.corroborating_pairs = strings(0,1);
 probe.allow_retention = probe.status=="review" && ~any(status=="accepted");
 if probe.status=="review", return, end
 z = probe.fit.zone;
-if probe.status=="accepted" && (sign(z(3))~=sign(probe.candidate.contrast_sec) || ...
+if boundary
+    probe.candidate.pair = probe.pair;
+    probe.candidate.center_sec = mean(z(1:2));
+    probe.candidate.contrast_sec = z(3);
+elseif probe.status=="accepted" && (sign(z(3))~=sign(probe.candidate.contrast_sec) || ...
         abs(mean(z(1:2))-probe.candidate.center_sec)>300 || ...
         abs(z(3)-probe.candidate.contrast_sec)>max(0.005,abs(z(3))/2))
     probe.status = "review";
@@ -87,6 +99,8 @@ for i = 1:numel(models)
         conflict = sign(z(3))~=sign(other.zone(3)) || ...
             max(abs(change(z)-change(other.zone)))>0.005;
         supports = ~conflict;
+    elseif boundary
+        conflict = boundary_conflict(measurements{i},widths(i),probe.fit);
     else
         w = measurements{i};
         use = w.status=="accepted";
@@ -141,4 +155,57 @@ for i = 1:numel(models)
         probe.corroborating_pairs = unique([probe.corroborating_pairs; pairs(i)],'stable');
     end
 end
+end
+
+function fit = boundary_fit(t,y,width,probe)
+% Search for a one-sided bend. Swap the time direction at the opening
+% so that both edges use exactly the same fixed-endpoint solver.
+interval = probe.interval_sec;
+opening = probe.edge=="start";
+if opening
+    pivot = interval(2);
+    t = pivot-flipud(t);
+    y = flipud(y);
+end
+fit = fit_terminal_drift(t,y,width,interval,true);
+fit.corroboration_only = false;
+if fit.status~="accepted", return, end
+% A supported interior ramp always belongs to the ordinary rapid path.
+% Never force one of its observed knots onto a recording boundary.
+interior = fit_drift_zone(t,y,width);
+if interior.status=="accepted"
+    fit.status = "review";
+    fit.reason = "An interior change has ordinary observations on both sides";
+    return
+end
+if opening
+    % Reversing a ramp swaps its two levels. The initial delay must
+    % already include the original (backward) increment at time zero.
+    fit.baseline = [fit.baseline*[1;pivot]+fit.zone(3) -fit.baseline(2)];
+    fit.zone = [0 pivot-fit.zone(1) -fit.zone(3)];
+    fit.step_baseline = [fit.step_baseline*[1;pivot]+fit.step(2) -fit.step_baseline(2)];
+    fit.step = [pivot-fit.step(1) -fit.step(2)];
+    fit.boundary_range_sec = pivot-flipud(fliplr(fit.boundary_range_sec));
+    fit.rates.ppm = -fliplr(fit.rates.ppm);
+    fit.rates.count = fliplr(fit.rates.count);
+end
+fit.reason = "Supported rapid rate change at recording "+probe.edge;
+end
+
+function conflict = boundary_conflict(w,width,fit)
+% Without two flanks, use the observed change inside the ramp. A third
+% comparison may have a constant bias but should see the same rise.
+conflict = false;
+z = fit.zone;
+use = w.status=="accepted" & w.time_sec>=z(1)+width/2 & w.time_sec<=z(2)-width/2;
+t = w.time_sec(use);
+if numel(t)<8 || abs(mean(sign(w.peak_r(use))))<.8, return, end
+f = (t-z(1))/diff(z(1:2));
+a = f<=.3;
+b = f>=.7;
+if min(nnz(a),nnz(b))<3, return, end
+y = w.delay_sec(use)-fit.baseline(2)*t;
+r = y-z(3)*f;
+noise = max(median(abs(r(a)-median(r(a)))),median(abs(r(b)-median(r(b)))));
+conflict = abs(median(r(b))-median(r(a)))>max(.005,4*noise);
 end

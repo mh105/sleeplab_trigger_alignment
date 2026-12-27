@@ -356,21 +356,60 @@ if trigger_mode=="continuous" && clock.usable_sec(2)==clock.duration_sec
         clear measure
     end
 end
-candidates = detect_drift_zones(screen,polarities,restarts);
 probes = {};
+% A rapid change at a true recording edge has only one ordinary flank.
+% Measure a short neighborhood directly, since the regular grid can miss
+% the entire change. The separate terminal fit always takes precedence.
+interior = usable_intervals;
+if trigger_mode=="continuous" && isempty(failure)
+    if ~isempty(terminal), interior(end,2) = min(interior(end,2),terminal.edges(1)); end
+    for edge = ["start" "end"]
+        if edge=="start"
+            if clock.usable_sec(1)~=0, continue, end
+            s = 1;
+            anchor = 0;
+        else
+            if ~isempty(terminal) || clock.usable_sec(2)~=clock.duration_sec, continue, end
+            s = n_segments;
+            anchor = clock.duration_sec;
+        end
+        limits = clinical_interval(interior(s,:),clock,s,anchor);
+        if diff(limits)<300, continue, end
+        % Use at most 16 minutes from this uninterrupted edge.
+        center = limits(1)+480;
+        if edge=="end", center = limits(2)-480; end
+        candidate = table(s,center,edge,'VariableNames',{'segment','center_sec','edge'});
+        p = refine_drift_zone(candidate,limits,polarities(s), ...
+            matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
+            signalCell_all,channel_overrides);
+        if isempty(p), continue, end
+        probes{end+1} = p; %#ok<AGROW>
+        z = p.fit.zone;
+        fprintf('  Rapid %s drift, %s: %.2f to %.2f s, %+.2f ms (%s). %s\n', ...
+            edge,p.pair,z(1),z(2),1000*z(3),p.status,p.reason)
+        if p.status~="accepted", continue, end
+        inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',z);
+        rows = screen.segment==s;
+        screen.delay_sec(rows) = screen.delay_sec(rows)-physiology_delay(inc,screen.local_sec(rows));
+        if edge=="start"
+            interior(s,1) = z(2);
+        else
+            interior(s,2) = z(1);
+        end
+    end
+end
+candidates = detect_drift_zones(screen,polarities,restarts);
 while ~isempty(candidates) && isempty(failure)
     % Probe all modalities together for one signed change. Candidate times
     % are pooled, but signal extraction is always local to a true segment.
     s = candidates.segment(1);
     % Do not merge candidate groups or remeasure across a clinical outage.
-    limits = clinical_interval(usable_intervals(s,:),clock,s,candidates.center_sec(1));
-    if ~isempty(terminal) && terminal.segment==s
-        limits(2) = min(limits(2),terminal.edges(1));
-        if candidates.center_sec(1)>=clock.start_sec(s)+limits(2)
-            failure = MException('fit_physiology_alignment:UnresolvedChange', ...
-                'Additional timing contrast after terminal correction at %.2f s.',candidates.center_sec(1));
-            break
-        end
+    limits = clinical_interval(interior(s,:),clock,s,candidates.center_sec(1));
+    if candidates.center_sec(1)<clock.start_sec(s)+limits(1) || ...
+            candidates.center_sec(1)>=clock.start_sec(s)+limits(2)
+        failure = MException('fit_physiology_alignment:UnresolvedChange', ...
+            'Additional timing contrast inside a corrected boundary at %.2f s.',candidates.center_sec(1));
+        break
     end
     same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
         sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1)) & ...
@@ -812,7 +851,11 @@ for s = 1:n_segments
             fine = filter_ecg_polarity(fine,polarities(s));
             fine = fine(fine.pair==probe.pair,:);
         end
-        [summary,issue,local_confirmed] = verify_drift_zone(probe.before,fine,zone,probe.width_sec);
+        if isfield(probe,'edge')
+            [summary,issue,local_confirmed] = verify_boundary_drift(probe,fine,zone,correction(s));
+        else
+            [summary,issue,local_confirmed] = verify_drift_zone(probe.before,fine,zone,probe.width_sec);
+        end
         probes{k}.delivered = fine;
         probes{k}.confirmed = local_confirmed;
         probes{k}.verification = summary;

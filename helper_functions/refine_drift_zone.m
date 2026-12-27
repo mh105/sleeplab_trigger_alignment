@@ -5,6 +5,13 @@ function probe = refine_drift_zone(candidate,interval,polarity,segment,eeg,edf, 
 % Two window lengths are sensitivity checks on the same data, never pooled.
 limits = [max(interval(1),candidate.center_sec-480), ...
           min(interval(2),candidate.center_sec+480)];
+boundary = ismember('edge',candidate.Properties.VariableNames);
+if boundary
+    % Pin the boundary exactly to the trigger, even at fractional times.
+    probe.edge = candidate.edge;
+    if probe.edge=="start", limits(1) = interval(1); else, limits(2) = interval(2); end
+    candidate.lag_sec = NaN;
+end
 probe.candidate = candidate;
 probe.interval_sec = limits;
 probe.regular_width_sec = physiology_window_seconds(segment);
@@ -29,5 +36,6 @@ end
 [probe.beats,shapes] = measure_qrs_delays(segment,eeg,edf,header,signal_headers, ...
     signals,overrides,[],limits,lag,polarity);
 probe = select_drift_evidence(probe);
+if isempty(probe), return, end
 probe.context = drift_position_context(probe,segment,edf,header,signal_headers,signals,shapes);
 end

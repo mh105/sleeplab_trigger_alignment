@@ -1,9 +1,11 @@
-function result = fit_terminal_drift(t,y,width_sec,interval)
+function result = fit_terminal_drift(t,y,width_sec,interval,rapid)
 %FIT_TERMINAL_DRIFT Test one sustained rate change through a known endpoint.
 % Use accepted windows of one pair in a continuous segment, all in seconds.
 % INTERVAL includes ordinary drift before the onset. Its end stays fixed in
 % every refit. Only "accepted" authorizes correction. "retry" permits one
 % residual search followed by revalidation of this first change.
+% RAPID additionally gates short boundary probes before block deletion.
+if nargin<5, rapid = false; end
 result = struct('status',"review",'reason',"Insufficient terminal evidence", ...
     'zone',nan(1,3),'baseline',nan(1,2),'step',nan(1,2), ...
     'step_baseline',nan(1,2),'cv_mae_sec',nan(1,3), ...
@@ -24,6 +26,17 @@ result.baseline = ramp(1:2);
 result.zone = [u v ramp(3)*(v-u)];
 result.step = jump([4 3]);
 result.step_baseline = jump(1:2);
+if rapid
+    % The rapid screen usually compares separated ordinary flanks. At
+    % the physical edge only the observed rise is available. Apply the
+    % same 8 ms minimum and local noise guard to that rise. Longer ramps
+    % remain subject to the corroborated sustained-drift detector.
+    residual = y-ramp(1)-ramp(2)*t-ramp(3)*shape(t-u,width_sec,false);
+    if v-u>600 || abs(result.zone(3))<max(.008,5*median(abs(diff(residual))))
+        result.reason = "No rapid boundary contrast";
+        return
+    end
+end
 if max(abs([result.zone(3) jump(3)]))<0.005
     result.status = "linear";
     result.reason = "No material terminal change";
@@ -42,6 +55,10 @@ if nnz(inside)<5 || nnz(t<u-width_sec/2)<5 || u-t(1)<60 || ...
     return
 end
 result.rates = drift_zone_rates(t,y,width_sec,result.zone,ramp(2));
+if rapid && result.rates.status~="consistent"
+    result.reason = "Within-zone rates show " + result.rates.status;
+    return
+end
 
 % Refit all free parameters for blocks on both sides of the onset. A
 % short preceding span must not be held out in its entirety. Exclude

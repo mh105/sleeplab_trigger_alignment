@@ -948,6 +948,24 @@ never split a recording or cause padding.
    ordinary intervals for residual trends above 15 ms where supported.
    Local observations never add votes to the recording-wide bins.
 
+#### Rapid changes at the matched recording boundaries
+
+With continuous triggers, probe up to 16 minutes at each usable matched
+endpoint, within one uninterrupted interval of at least five minutes.
+The dedicated terminal fit below takes priority. Remeasure the original
+10 s and 20 s windows and individual QRS complexes even when the regular
+grid lacks a flank. Fit the free boundary against the known endpoint,
+reversing time for an opening change. A supported interior change keeps
+its observed boundaries.
+
+For changes up to ten minutes, require an observed increment of at
+least 8 ms and five times local noise. Retain the rate consistency,
+held-out step and line comparisons, spread and error limits. Check
+other available signals for contradictions. Freeze the accepted change
+before scanning the remaining delays. After resampling,
+[verify the delivered change](helper_functions/verify_boundary_drift.m)
+in the interior and check the ordinary flank, free boundary and endpoint.
+
 #### Sustained changes with a return to the ordinary rate
 
 For continuous triggers a [second scan](helper_functions/detect_sustained_drift.m)
