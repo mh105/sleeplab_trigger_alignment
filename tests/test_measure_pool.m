@@ -221,6 +221,35 @@ verifyEmpty(testCase,issue)
 verifyEqual(testCase,delivery.median_sec,2/fs,'AbsTol',.001)
 end
 
+function testRefitRemeasuresScalpResidualsAcrossChangingDrift(testCase)
+% Require enough windows on both ends for multiple disjoint blocks.
+duration = 4260;
+[args,pool] = fixture(duration);
+fs = args{3}.Fs;
+pool.pairs = "Mastoid";
+pool.timing.offset_sec = -.013;
+pool.timing.drift_sec_per_sec = 6e-6;
+limits = [0 duration];
+[~,~,before] = measure_physiology_lags(args{:},[],limits,[],pool);
+pool.timing.offset_sec = 0;
+pool.timing.drift_sec_per_sec = 0;
+[~,~,after] = measure_physiology_lags(args{:},[],limits,[],pool);
+before.segment = ones(height(before),1);
+after.segment = before.segment;
+fit = struct('reference',"ECG",'usable_sec',limits,'pair_names',physiology_pairs());
+fit.pair_status = repmat("insufficient coverage",4,1);
+[result,issue] = pool_physiology_evidence(after,fit,fs);
+assertEmpty(testCase,issue)
+result.extended = false;
+r = compare_ecg_refit_pool(before,result,fs);
+chosen = r(r.selected,:);
+assertGreaterThanOrEqual(testCase,height(chosen),2)
+verifyTrue(testCase,all(chosen.comparison=="paired"))
+verifyGreaterThan(testCase,chosen.before_ms(1),5)
+verifyLessThan(testCase,chosen.before_ms(end),-2)
+verifyLessThan(testCase,max(abs(chosen.after_ms)),.1)
+end
+
 function r = pearson(s)
 n = sum(s.n);
 x = sum(s.sx,1);

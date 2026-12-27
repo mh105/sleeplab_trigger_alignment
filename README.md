@@ -1352,6 +1352,23 @@ provisional safeguards.
    peak tests and disagreement checks. Contradictions or failed verification
    stop export.
 
+**Paired scalp residuals.** For each position refit, [compare the pooled
+scalp delays](helper_functions/compare_ecg_refit_pool.m) on the original
+and refitted ECG clocks before resampling. Both measurements use the same
+scalp derivation, EDF windows, retained sample counts and pooling scale.
+The log summarizes each derivation at its selected verification scale
+to avoid counting overlapping blocks twice. It reports the number of
+comparable blocks, median absolute residuals and median paired reduction.
+Each block's `abs_gain_ms` is `abs(before_ms) - abs(after_ms)`. Positive
+values indicate a smaller error after refitting.
+
+The CSV retains individual signed delays at all scales. A reproducible
+peak over 15 ms remains visible. Unmatched samples, ambiguous peaks or
+polarity reversals have no paired gain. Because the refit can reuse
+these observations and the refitted clock determines the selected
+scale, this comparison is descriptive. It does not affect acceptance
+or replace the held-out position checks.
+
 #### Calibrate the ECG offset
 
 QRS shape differences can bias the delay between clinical ECG and HD
@@ -1580,6 +1597,7 @@ recording-wide results.
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `_position_blocks.csv`, `_position_bias.csv` | ECG minus scalp measurements by episode and recording tenth, and summaries per derivation and position |
 | `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment, clinical interval and position |
+| `_position_refit_pool.csv` | Paired scalp residuals before and after the ECG position refit, absolute error reduction in ms, comparison status and selected pooling scale. Also saved in `recording_fit.ecg_position.pool_comparison` |
 | `_ecg_calibration.csv` | For constant calibration, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |

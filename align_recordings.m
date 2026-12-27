@@ -605,6 +605,8 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
                         writetable(recording_fit.corroboration,[recording_base '_corroboration.csv'])
                         % Remeasure against the actual new clock. The first
                         % measurements cannot validate this new sampling map.
+                        before_refit = samples;
+                        before_refit.fragment_n = fragments;
                         samples = collect(checked.sampling,false,false);
                     end
                 else
@@ -626,6 +628,12 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
             end
             recording_fit.pool.extended = extended_pool;
             report_pool(recording_fit.pool,[recording_base '_pool.csv'])
+            if position_refit
+                comparison = compare_ecg_refit_pool(before_refit,recording_fit.pool,edf_Fs);
+                clear before_refit
+                recording_fit.ecg_position.pool_comparison = comparison;
+                report_refit_pool(comparison,[recording_base '_position_refit_pool.csv'])
+            end
             if isempty(issue)
                 recording_fit.review_required = false;
                 recording_fit.review_reason = "";
@@ -1186,6 +1194,27 @@ for pair = unique(result.blocks.pair).'
     if any(b.status=="conflict")
         disp(b(b.status=="conflict",:),false)
     end
+end
+end
+
+function report_refit_pool(comparison,path)
+if ~isempty(comparison), writetable(comparison,path), end
+if isempty(comparison) || ~any(comparison.selected)
+    fprintf('  ECG refit comparison unavailable. No selected scalp blocks.\n')
+    return
+end
+% Only summarize the selected scale so no window is counted twice.
+chosen = comparison(comparison.selected,:);
+for pair = unique(chosen.pair).'
+    rows = chosen.pair==pair;
+    paired = chosen(rows & chosen.comparison=="paired",:);
+    fprintf('  ECG refit, pooled %s, %d/%d selected blocks comparable.',pair,height(paired),nnz(rows))
+    if ~isempty(paired)
+        fprintf([' Median absolute residual %.2f ms before, %.2f ms after.' ...
+            ' Median paired reduction %+.2f ms.'],median(abs(paired.before_ms)), ...
+            median(abs(paired.after_ms)),median(paired.abs_gain_ms))
+    end
+    fprintf('\n')
 end
 end
 

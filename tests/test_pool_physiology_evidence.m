@@ -189,6 +189,67 @@ assertClass(testCase,issue,'MException')
 verifyEqual(testCase,issue.identifier,'pool_physiology_evidence:LostCorroboration')
 end
 
+function testRefitReportsBothGainsAndLossesOnSelectedBlocks(testCase)
+[s,fit,fs] = fixture();
+eye = s;
+eye.pair(:) = "EOG_M2";
+original = [s;eye];
+original.sxy(1:80,:) = circshift(s.sxy,-4,2);
+eye.sxy = circshift(eye.sxy,1,2);
+[pool,issue] = pool_physiology_evidence([s;eye],fit,fs);
+assertEmpty(testCase,issue)
+pool.extended = false;
+report = compare_ecg_refit_pool(original,pool,fs);
+verifyEqual(testCase,report.selected,pool.blocks.selected)
+chosen = report(report.selected,:);
+verifyTrue(testCase,all(chosen.comparison=="paired"))
+mastoid = chosen.pair=="Mastoid";
+verifyTrue(testCase,any(mastoid) && any(~mastoid))
+verifyTrue(testCase,all(chosen.before_status(mastoid)=="conflict"))
+verifyEqual(testCase,chosen.before_ms,-20*double(mastoid),'AbsTol',1e-10)
+verifyEqual(testCase,chosen.after_ms,5*double(~mastoid),'AbsTol',1e-10)
+verifyEqual(testCase,chosen.abs_gain_ms,25*double(mastoid)-5,'AbsTol',1e-10)
+verifyEqual(testCase,pool.support,["EOG_M2","Mastoid"])
+end
+
+function testRefitFlagsUnmatchedOrUnreliableBaseline(testCase)
+[s,fit,fs] = fixture();
+[pool,issue] = pool_physiology_evidence(s,fit,fs);
+assertEmpty(testCase,issue)
+pool.extended = false;
+original = s;
+original.n(1:2) = original.n(1:2)+[1;-1]; % same total, different samples
+original.sxy(5:8,:) = -original.sxy(5:8,:);
+original.sxy(9:12,:) = 0;
+report = compare_ecg_refit_pool(original,pool,fs);
+q = report(report.selected,:);
+verifyEqual(testCase,q.comparison(1:4),["different samples";"polarity changed";"unresolved";"paired"])
+verifyTrue(testCase,all(isnan(q.abs_gain_ms(1:3))))
+original.segment(2) = 2;
+report = compare_ecg_refit_pool(original,pool,fs);
+verifyTrue(testCase,all(report.comparison=="different grid"))
+verifyTrue(testCase,all(isnan(report.abs_gain_ms)))
+verifyEmpty(testCase,compare_ecg_refit_pool(s,struct('blocks',table()),fs))
+end
+
+function testRefitUsesExtendedCountsOnlyForExtendedVerification(testCase)
+[s,fit,fs] = fixture();
+s.n(1) = 15*fs;
+[pool,issue] = pool_physiology_evidence(s,fit,fs);
+assertEmpty(testCase,issue)
+original = s;
+original.fragment_n = zeros(height(s),1);
+original.fragment_n(1) = s.n(1);
+original.n(1) = 0;
+for extended = [false true]
+    pool.extended = extended;
+    report = compare_ecg_refit_pool(original,pool,fs);
+    q = report(report.selected,:);
+    verifyEqual(testCase,q.comparison(1)=="paired",extended)
+end
+verifyEqual(testCase,original.n(1),0)
+end
+
 function [s,fit,fs,zero] = fixture(reference)
 if nargin==0, reference = "ECG"; end
 fs = 200;
