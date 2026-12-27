@@ -130,8 +130,8 @@ for j = 1:eras
     first = find(inside & w.time_sec<=left(j)+third);
     last = find(inside & w.time_sec>=right(j)-third);
     if min(numel(first),numel(last))<2, continue, end
-    [ends(j,1),a] = peak(w,first,fs);
-    [ends(j,2),b] = peak(w,last,fs);
+    [ends(j,1),a] = pooled_physiology_peak(w,first,fs);
+    [ends(j,2),b] = pooled_physiology_peak(w,last,fs);
     if all(abs(ends(j,:))<=15) && abs(diff(ends(j,:)))<=10 && sign(a)==sign(b)
         polarity(j) = sign(a);
     end
@@ -186,11 +186,11 @@ b = struct('start_sec',w.time_sec(rows(1)),'end_sec',w.time_sec(rows(end)), ...
     'ratio',NaN,'delay_ms',NaN,'early_ms',NaN,'late_ms',NaN,'status',"sparse");
 if numel(rows)<4, return, end
 b.status = "unresolved";
-[b.delay_ms,b.peak_r,b.ratio] = peak(w,rows,fs);
+[b.delay_ms,b.peak_r,b.ratio] = pooled_physiology_peak(w,rows,fs);
 if ~isfinite(b.delay_ms) || b.ratio<2, return, end
 split = ceil(numel(rows)/2);
-[b.early_ms,early] = peak(w,rows(1:split),fs);
-[b.late_ms,late] = peak(w,rows(split+1:end),fs);
+[b.early_ms,early] = pooled_physiology_peak(w,rows(1:split),fs);
+[b.late_ms,late] = pooled_physiology_peak(w,rows(split+1:end),fs);
 delays = [b.early_ms b.delay_ms b.late_ms];
 if any(~isfinite(delays)) || range(delays)>10 || ...
         any(sign([early late])~=sign(b.peak_r))
@@ -201,30 +201,4 @@ if all(abs(delays)<=15)
 elseif abs(b.delay_ms)>15
     b.status = "conflict";
 end
-end
-
-function [delay,r,ratio] = peak(w,rows,fs)
-% Full search first. Never restrict the maximization to the expected lag.
-delay = NaN;
-r = NaN;
-ratio = NaN;
-n = sum(w.n(rows));
-sx = sum(w.sx(rows,:),1);
-sy = sum(w.sy(rows));
-ex = sum(w.sxx(rows,:),1)-sx.^2/n;
-ey = sum(w.syy(rows))-sy^2/n;
-if any(ex<=0) || ey<=0, return, end
-curve = (sum(w.sxy(rows,:),1)-sx*sy/n)./sqrt(ex*ey);
-if any(~isfinite(curve)), return, end
-mag = abs(curve);
-[amplitude,i] = max(mag);
-if amplitude==0 || i==1 || i==numel(mag), return, end
-r = curve(i);
-dist = abs((1:numel(mag))-i)/fs;
-ratio = amplitude/max(mag(dist>0.15));
-local = find(mag(2:end-1)>=mag(1:end-2) & mag(2:end-1)>mag(3:end))+1;
-near = local(dist(local)>0.015 & dist(local)<=0.15);
-if ratio<1.5 || any(mag(near)>=0.9*amplitude), return, end
-delta = (mag(i+1)-mag(i-1))/(2*max(eps,2*amplitude-mag(i-1)-mag(i+1)));
-delay = 1000*(i-(numel(mag)+1)/2+delta)/fs;
 end
