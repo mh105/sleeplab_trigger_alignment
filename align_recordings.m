@@ -541,18 +541,32 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
     pool_pairs = pooled_physiology_pairs(recording_fit);
     if ~any(polarities), pool_pairs(pool_pairs=="ECG") = []; end
     if ~isempty(pool_pairs)
-        collect = @(sampling,extended) collect_moments(pool_pairs,sampling,extended, ...
+        collect = @(sampling,extended,fragments) collect_moments(pool_pairs,sampling,extended,fragments, ...
             matched_segments,eeg_input,edf_input,header_all,signalHeader_all,signalCell_all, ...
             channel_overrides,usable_intervals,measurements,polarities);
-        samples = collect(checked.sampling,false);
-        if recording_fit.reference=="ECG" && isfield(recording_fit,'ecg_position')
-            [summary,blocks] = measure_ecg_position_bias(pooled,samples,codes,episodes,edf_Fs,recording_fit);
-            if ~isempty(blocks)
-                writetable(blocks,[recording_base '_position_blocks.csv'])
-                writetable(summary,[recording_base '_position_bias.csv'])
-            end
+        calibrate = recording_fit.reference=="ECG" && isfield(recording_fit,'ecg_position');
+        samples = collect(checked.sampling,false,calibrate);
+        if calibrate
+            % Collect the extra sums once. They may only enter a second
+            % calibration attempt, never corroboration or delivery.
+            fragments = samples.fragment_n;
+            samples = removevars(samples,'fragment_n');
             try
-                [candidate,estimates] = refit_ecg_positions(recording_fit,pooled,blocks);
+                for retry = [false true]
+                    source = samples;
+                    if retry
+                        fprintf('  Retrying ECG bias estimation with pooled masked scalp fragments.\n')
+                        source.fragment_n = fragments;
+                    end
+                    [summary,blocks] = measure_ecg_position_bias(pooled,source,codes,episodes,edf_Fs,recording_fit);
+                    clear source
+                    if ~isempty(blocks)
+                        writetable(blocks,[recording_base '_position_blocks.csv'])
+                        writetable(summary,[recording_base '_position_bias.csv'])
+                    end
+                    [candidate,estimates] = refit_ecg_positions(recording_fit,pooled,blocks);
+                    if ~isempty(candidate) || ~any(fragments) || any(blocks.status=="conflict"), break, end
+                end
                 if ~isempty(candidate)
                     writetable(estimates,[recording_base '_position_refit.csv'])
                     disp(estimates,false)
@@ -572,8 +586,10 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
                         writetable(recording_fit.corroboration,[recording_base '_corroboration.csv'])
                         % Remeasure against the actual new clock. The first
                         % measurements cannot validate this new sampling map.
-                        samples = collect(checked.sampling,false);
+                        samples = collect(checked.sampling,false,false);
                     end
+                else
+                    fprintf('  Insufficient reproducible position evidence for an ECG refit. Checking constant calibration.\n')
                 end
             catch exception
                 if ~startsWith(exception.identifier,'fit_physiology_alignment:'), rethrow(exception), end
@@ -586,7 +602,7 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
             if position_refit && ~isempty(issue) && strcmp(issue.identifier,'pool_physiology_evidence:InsufficientEvidence')
                 fprintf('  Insufficient coverage. Testing pooled verification with 15 s of retained samples per minute.\n')
                 extended_pool = true;
-                samples = collect(checked.sampling,true);
+                samples = collect(checked.sampling,true,false);
                 [recording_fit.pool,issue] = pool_physiology_evidence(samples,recording_fit,edf_Fs);
             end
             recording_fit.pool.extended = extended_pool;
@@ -1092,10 +1108,10 @@ for s = 1:height(segments)
 end
 end
 
-function all = collect_moments(pairs,sampling,extended,segments,eeg,edf,h,sh,signals,overrides,usable,raw,polarity)
+function all = collect_moments(pairs,sampling,extended,fragments,segments,eeg,edf,h,sh,signals,overrides,usable,raw,polarity)
 moments = cell(height(segments),1);
 for s = 1:height(segments)
-    opts = struct('pairs',pairs,'timing',sampling(s),'extended',extended);
+    opts = struct('pairs',pairs,'timing',sampling(s),'extended',extended,'position_fragments',fragments);
     [~,~,w] = measure_physiology_lags(segments(s,:),eeg,edf,h,sh,signals, ...
         overrides,[],usable(s,:),[],opts);
     moments{s} = pool_windows(w,raw{s},polarity(s),extended);
@@ -1110,6 +1126,11 @@ for pair = unique(w.pair).'
     rows = w.pair==pair;
     status = original.status(original.pair==pair);
     valid = ~ismember(status,["bad signal","flat difference","unavailable","edge","polarity mismatch"]);
+    if ismember('fragment_n',w.Properties.VariableNames)
+        fraction = original.retained_fraction(original.pair==pair);
+        short = status=="bad signal" & fraction>=.05 & fraction<.5;
+        w.fragment_n(rows) = w.fragment_n(rows).*short;
+    end
     if extended && pair~="ECG"
         % The waveform pass still rejects every other quality failure.
         fraction = original.retained_fraction(original.pair==pair);

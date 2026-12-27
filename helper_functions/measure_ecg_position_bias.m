@@ -3,9 +3,11 @@ function [summary,blocks] = measure_ecg_position_bias(windows,moments,codes,epis
 % MOMENTS contains unaveraged sums against the frozen FIT clock, on the
 % recording grid. A positive bias means ECG requests a larger HD advance.
 % This measures waveform bias only. Application and holdouts are separate.
+% Optional fragment_n counts are used only here, within the same position
+% episode, recording tenth, clinical interval and trigger segment.
 keys = {'pair','segment','era','code'};
 fields = [keys {'episode','bin','start_sec','end_sec','windows','retained_sec', ...
-    'peak_r','ratio','bias_sec','early_sec','late_sec','status'}];
+    'peak_r','ratio','bias_sec','early_sec','late_sec','fragments','status'}];
 blocks = table('Size',[0 numel(fields)],'VariableNames',fields, ...
     'VariableTypes',["string" repmat("double",1,numel(fields)-2) "string"]);
 stats = [keys {'blocks','episodes','bins','windows','bias_sec','polarity'}];
@@ -31,6 +33,12 @@ ecg.residual = ecg.delay_sec-physiology_delay(fit,ecg.time_sec);
 
 % Include weak individual scalp comparisons with valid moments. A moment
 % row with no concurrent accepted ECG cannot inform a relative delay.
+moments.fragment = false(height(moments),1);
+if ismember('fragment_n',moments.Properties.VariableNames)
+    use = moments.n==0 & moments.fragment_n>=3*fs & moments.fragment_n<30*fs;
+    moments.n(use) = moments.fragment_n(use);
+    moments.fragment = use;
+end
 m = moments(moments.n>0 & ismember(moments.pair,["Mastoid","EOG_M2","EOG_bipolar"]),:);
 grid = {'segment','time_sec'};
 [shared,i] = ismember(m{:,grid},ecg{:,grid},'rows');
@@ -72,9 +80,16 @@ end
 
 function b = measure_block(w,fs)
 b = table(w.time_sec(1),w.time_sec(end),height(w),sum(w.n)/fs,NaN,NaN,NaN,NaN,NaN, ...
-    "sparse",'VariableNames',{'start_sec','end_sec','windows','retained_sec', ...
-    'peak_r','ratio','bias_sec','early_sec','late_sec','status'});
+    nnz(w.fragment),"sparse",'VariableNames',{'start_sec','end_sec','windows','retained_sec', ...
+    'peak_r','ratio','bias_sec','early_sec','late_sec','fragments','status'});
 if height(w)<4, return, end
+split = ceil(height(w)/2);
+% Several short windows must still supply at least a minute of usable
+% samples, with evidence in each chronological half of the block.
+if b.fragments>0 && (b.retained_sec<60 || ...
+        min(sum(w.n(1:split)),sum(w.n(split+1:end)))<15*fs)
+    return
+end
 b.status = "unresolved";
 % Reindex x-dependent sums, never the time traces. At relative lag u the
 % original lag is u + ECG residual. Keep every lag common to all windows
@@ -95,7 +110,6 @@ end
 % The pooled peak is scalp minus ECG. Publish ECG minus scalp throughout.
 [delay,b.peak_r,b.ratio] = pooled_physiology_peak(w,1:height(w),fs);
 if ~isfinite(delay) || b.ratio<2, return, end
-split = ceil(height(w)/2);
 [first,a] = pooled_physiology_peak(w,1:split,fs);
 [last,z] = pooled_physiology_peak(w,split+1:height(w),fs);
 b.bias_sec = -delay/1000;

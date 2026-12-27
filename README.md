@@ -1288,6 +1288,15 @@ tenth. A common clock error cancels in this difference. Each block needs
 four windows and consistent full and split-half peaks. Report the scalp
 derivations separately, then combine their medians with equal weight.
 
+When ordinary windows lack support, retry calibration with clean fragments
+from masked 60 s scalp windows. Each must retain at least 3 s. Keep the
+original voltage, polarity, clipping and filter checks. A block using
+fragments needs at least 60 clean seconds in total, including at least
+15 s in each chronological half. The `fragments` column of
+`_position_blocks.csv` identifies these contributions. They can estimate
+ECG bias only. They cannot establish individual delays, authorize a
+timing change independently or verify delivery.
+
 The [position refit](helper_functions/refit_ecg_positions.m) uses these
 provisional safeguards.
 
@@ -1310,8 +1319,8 @@ provisional safeguards.
    before and after resampling. Unknown positions retain zero expected
    bias during delivery checks. No position code enters the sample map.
 4. If the final pool lacks coverage, verification alone may use at least
-   15 clean seconds in a 60 s scalp window. The 30 s minimum for estimating
-   delays and biases stays in force. Keep clipping and filter masks,
+   15 clean seconds in a 60 s scalp window. Individual delay estimation
+   retains the 30 s minimum. Keep clipping and filter masks,
    peak tests and disagreement checks. Contradictions or failed verification
    stop export.
 

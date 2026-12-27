@@ -6,6 +6,53 @@ function setupOnce(~)
 addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
 end
 
+function testCalibrateFromRepeatedPositionWithShortSecondEpisode(testCase)
+[w,m,c,e,fs,fit] = fixture();
+% Same position, separated episodes with a common 20 ms ECG bias.
+c(:) = 3;
+w.delay_sec(9:end) = w.delay_sec(9:end)+.025;
+m = fragment_counts(m,fs,[60*ones(8,1);repmat([3;12],4,1)]);
+ordinary = measure_ecg_position_bias(w,removevars(m,'fragment_n'),c,e,fs,fit);
+verifyEqual(testCase,ordinary.episodes,1)
+[s,b] = measure_ecg_position_bias(w,m,c,e,fs,fit);
+verifyEqual(testCase,s.episodes,2)
+verifyEqual(testCase,b.fragments,[0;8])
+verifyEqual(testCase,b.retained_sec,[480;60])
+verifyEqual(testCase,b.status,["confirmed";"confirmed"])
+verifyEqual(testCase,b.bias_sec,[.020;.020],'AbsTol',1e-8)
+verifyEqual(testCase,m.n(9:end),zeros(8,1))
+% Short samples cannot cross recording tenths, or use an unconfirmed ECG.
+fit.usable_sec = [0 7200];
+[s,b] = measure_ecg_position_bias(w,m,c,e,fs,fit);
+verifyEqual(testCase,s.episodes,1)
+verifyEqual(testCase,b.status,["confirmed";"sparse";"sparse"])
+fit.usable_sec = [0 12000];
+w.status(10) = "weak";
+[s,b] = measure_ecg_position_bias(w,m,c,e,fs,fit);
+verifyEqual(testCase,s.episodes,1)
+verifyEqual(testCase,b.fragments,[0;7])
+verifyEqual(testCase,b.status(2),"sparse")
+end
+
+function testFragmentsRequireBothHalvesAndReproduciblePeaks(testCase)
+[w,m,c,e,fs,fit] = fixture();
+% First episode exceeds 60 seconds but has only 12 in the first half.
+% Second episode has enough samples, but the two halves disagree.
+m = fragment_counts(m,fs,[3*ones(4,1);15*ones(12,1)]);
+m.sxy(9:12,:) = -m.sxy(9:12,:);
+[s,b] = measure_ecg_position_bias(w,m,c,e,fs,fit);
+verifyEmpty(testCase,s)
+verifyEqual(testCase,b.status,["sparse";"unresolved"])
+end
+
+function m = fragment_counts(m,fs,seconds)
+for name = ["sxy","sxx","syy"]
+    m.(name) = m.(name).*(seconds/60);
+end
+m.fragment_n = fs*seconds.*(seconds<30);
+m.n = fs*seconds.*(seconds>=30);
+end
+
 function testSignedDifferencesCancelTheClockAndCommonRamp(testCase)
 [w,m,c,e,fs,fit] = fixture();
 % A changing common residual is included in all raw lags. The two

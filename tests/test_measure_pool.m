@@ -6,6 +6,52 @@ function setupOnce(~)
 addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
 end
 
+function testPositionFragmentsDoNotEnterOrdinaryOrExtendedEvidence(testCase)
+[args,pool] = fixture();
+fs = args{3}.Fs;
+pool.pairs = "Mastoid";
+% Sparse rails plus 125 ms FIR guards leave exactly three usable seconds
+% at 120 s and one sample fewer at 240 s.
+for center = [120 240]
+    first = (center-30)*fs+1;
+    last = (center+27)*fs-fs/8+(center==240);
+    args{6}{1}([first last:-50:first]) = 1465;
+end
+raw = measure_physiology_lags(args{:});
+check = raw.pair=="Mastoid" & ismember(raw.time_sec,[120 240]);
+verifyEqual(testCase,raw.status(check),["bad signal";"bad signal"])
+verifyEqual(testCase,raw.retained_fraction(check),[3*fs;3*fs-1]/(60*fs))
+[~,~,ordinary] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+pool.extended = true;
+[~,~,extended] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,extended,ordinary)
+pool.extended = false;
+pool.position_fragments = true;
+[w,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,s.n,ordinary.n)
+verifyEqual(testCase,s.fragment_n,[0;3*fs;0;0;0;0])
+verifyEqual(testCase,w.status(2),"fragment")
+verifyTrue(testCase,all(isnan(w.delay_sec)))
+verifyGreaterThan(testCase,max(abs(s.sxy(2,:))),0)
+verifyEqual(testCase,s.sxy(4,:),ordinary.sxy(4,:))
+% Voltage checks still apply to the retained samples.
+args{6}{1}(149*fs+(1:fs)) = args{6}{1}(149*fs+(1:fs))+1200;
+[~,~,invalid] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,nnz(invalid.fragment_n),0)
+end
+
+function testPositionFragmentsRequireOriginalScalpGrid(testCase)
+[args,pool,delivered] = fixture();
+pool.position_fragments = true;
+id = 'measure_physiology_lags:InvalidFragmentPass';
+verifyError(testCase,@()measure_physiology_lags(args{:},[],[0 420],[],pool),id)
+pool.pairs = "Mastoid";
+verifyError(testCase,@()measure_physiology_lags(args{:},delivered,[0 420],[],pool),id)
+verifyError(testCase,@()measure_physiology_lags(args{:},[],[0 420],10,pool),id)
+pool.extended = true;
+verifyError(testCase,@()measure_physiology_lags(args{:},[],[0 420],[],pool),id)
+end
+
 function testShortFragmentsOnlyForExtendedPooling(testCase)
 [args,pool] = fixture();
 fs = args{3}.Fs;

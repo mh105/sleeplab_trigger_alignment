@@ -20,9 +20,18 @@ function [windows, channel_quality, stats] = measure_physiology_lags(segment, ee
 % On raw HD data POOL.timing is the complete frozen segment correction.
 % STATS holds additive Pearson sums at all ordinary lags (n=0 if unusable).
 % No individual peak selection is applied before pooling.
+% POOL.position_fragments reserves short masked scalp measurements for
+% measure_ecg_position_bias. Their sample counts go in fragment_n only.
 
 pooling = nargin >= 11;
 extended = pooling && isfield(pool,'extended') && pool.extended;
+fragments = pooling && isfield(pool,'position_fragments') && pool.position_fragments;
+if fragments
+    assert(isempty(resampled) && isempty(window_sec) && ~extended && ...
+        all(ismember(pool.pairs(:),["Mastoid","EOG_M2","EOG_bipolar"])), ...
+        'measure_physiology_lags:InvalidFragmentPass', ...
+        'Position calibration requires original scalp waveforms on the regular grid.')
+end
 stats = [];
 knots = [];
 edf_labels = {'E1','M2','E2','ECG II','M1'};
@@ -61,6 +70,13 @@ if nargin < 10 || (pooling && isempty(window_sec))
 else
     assert(isscalar(window_sec) && ismember(window_sec,[10 20]), ...
         'measure_physiology_lags:InvalidProbe','Expected a 10 or 20 s local window.')
+end
+% Only the original 60 s grid permits shorter contributions to a pool.
+% A fragment never supplies an individual delay or corroborates a clock.
+minimum = .5;
+if window_sec==60
+    if extended, minimum = 15/60; end
+    if fragments, minimum = 3/60; end
 end
 half = window_sec/2;
 padded_half = half + 3;
@@ -115,6 +131,7 @@ if pooling
     sums = zeros(n*np,2*search_samples+1);
     stats = table(windows.time_sec,windows.pair,count,sums,sums,sums,count,count, ...
         'VariableNames',{'time_sec','pair','n','sx','sxx','sxy','sy','syy'});
+    if fragments, stats.fragment_n = count; end
 elseif isfield(edf_input,'wide_outage_sec')
     windows.coarse_sec = edf_input.coarse_sec*(start_sec+windows.time_sec>=edf_input.wide_outage_sec(2));
 end
@@ -223,20 +240,25 @@ for p = 1:np
                 position = interp1(knots(:,1),knots(:,2),grid) - k0;
             end
             [r,lags,retained,reason,moments] = masked_lags(x,y,rail,hd_fir,edf_fir, ...
-                position,rate,fs,search_samples,recover,pooling,extended);
+                position,rate,fs,search_samples,recover,pooling,minimum);
             windows.retained_fraction(row) = retained;
             if reason ~= "ok"
                 windows.status(row) = reason;
                 continue
             end
             if pooling
-                stats.n(row) = moments.n;
+                if fragments && retained<.5
+                    stats.fragment_n(row) = moments.n;
+                    windows.status(row) = "fragment";
+                else
+                    stats.n(row) = moments.n;
+                    windows.status(row) = "pooled";
+                end
                 stats.sx(row,:) = moments.sx;
                 stats.sxx(row,:) = moments.sxx;
                 stats.sxy(row,:) = moments.sxy;
                 stats.sy(row) = moments.sy;
                 stats.syy(row) = moments.syy;
-                windows.status(row) = "pooled";
                 continue
             end
         else
@@ -344,7 +366,7 @@ b = fir1(2*radius,[low 30]/(rate/2),taper);
 b = b - sum(b)*taper/sum(taper);
 end
 
-function [r,lags,fraction,reason,moments] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius,recover,pooling,extended)
+function [r,lags,fraction,reason,moments] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius,recover,pooling,minimum)
 % Keep the same EDF samples for every hypothesis. HD has an extra search
 % radius of context on each side, inside the existing 3 s of padding.
 r = [];
@@ -357,10 +379,7 @@ central = 1+3*rate:numel(y)-3*rate;
 native = clean(central);
 keep = native(1:rate/fs:end);
 fraction = mean(keep);
-% Only corroboration of a frozen position refit may use shorter fragments.
-% Keep all rail, filter and voltage checks. Individual delays never use this.
-minimum = .5;
-if extended && recover && numel(keep)==60*fs, minimum = .25; end
+if ~recover, minimum = .5; end
 if fraction < minimum || (recover && mean(abs(y(central(native))) >= 1000) > 0.02)
     return
 end
