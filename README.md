@@ -1207,8 +1207,9 @@ usable recording.
    table above for the entire recording. Compare **all** eligible models
    at both endpoints and every rate or restart boundary. Require pairwise
    agreement within 15 ms there and for each restart shift, and within
-   10 ms for total ordinary drift. One narrowly bounded ECG exception
-   is described below.
+   10 ms for total ordinary drift. If secondary ECG disagrees, the
+   [bias check](#validate-ecg-by-position) can test a corrected ECG
+   refit against the same limits.
 
 #### Corroborate the selected clock
 
@@ -1234,8 +1235,8 @@ search range or prediction checks cannot be recycled as partial support.
   EOG fit without ordinary or pooled support also stops for review.
   The plots, comparison table and model remain available for inspection.
 - With continuous triggers, an ECG disagreement can invoke
-  [secondary ECG validation](#validate-ecg-by-position). If the original
-  ECG fit independently confirms drift, corrected ECG can provide
+  [secondary ECG validation](#validate-ecg-by-position). If the bias-corrected
+  ECG refit confirms drift, corrected ECG can provide
   `partial support` for a scalp clock under the conditions below.
   A comparison labeled `position bias`, `constant bias` or `mixed bias`
   supplies no vote. Calibrated ECG is excluded from pooled corroboration.
@@ -1468,8 +1469,10 @@ output stay fixed. Leading mode retains its full verification requirements.
    shifts still require review. A previously agreeing raw ECG can retain
    its role when only a local delay needed validation.
 5. Corrected ECG can provide partial support when its original full
-   fit passed validation, stayed within 25 ms of the scalp clock and
-   independently estimated accumulated drift within 10 ms of that clock.
+   fit passed validation and stayed within 25 ms of the scalp clock.
+   Apply the 10 ms accumulated drift agreement limit to the validated
+   ECG refit. Differences in bias across positions or segments can tilt
+   the original slope. Keep the raw drift difference for inspection.
    The corrected observations must pass the usual shared-window coverage,
    polarity, agreement and stability checks. Test them for unexplained
    runs or trends within each uninterrupted interval, including times
@@ -1620,7 +1623,7 @@ recording-wide results.
 | Suffix | Contents |
 | --- | --- |
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
-| `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks. For position-corrected secondary ECG, `position_corrected` identifies the comparison and `raw_drift_difference_ms` records the independent drift difference before calibration |
+| `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks. For bias-corrected secondary ECG, `position_corrected` identifies the comparison, `raw_drift_difference_ms` records the original difference and `drift_difference_ms` reports the refit used for agreement |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `_position_blocks.csv`, `_position_bias.csv` | ECG minus scalp measurements by episode and recording tenth, and summaries per derivation and position |
 | `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment, clinical interval and position |

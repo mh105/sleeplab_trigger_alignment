@@ -118,11 +118,11 @@ if ~agree(model,profiles,eligible)
 end
 role(disagrees & role=="agreeing fit") = "conflict";
 if position
-    % Calibration uses the scalp reference, so ECG cannot independently
-    % confirm its absolute offset. Require a separately validated raw ECG
-    % slope and recheck the shared windows on the delivered grid.
-    if role(ecg)=="agreeing fit" && partial(ecg) && q.original.max_difference_ms(ecg)<=25 && ...
-            abs(raw_drift_difference_ms(ecg))<=10 && consistent_ecg(w(cardiac,:),fit,cuts,delivered)
+    % Bias changes can tilt the raw ECG slope. Require a validated refit,
+    % which agree() already checked against the 10 ms drift limit. Calibration
+    % uses the scalp reference, so ECG can only provide partial support.
+    if ~isempty(q.model_sec) && role(ecg)=="agreeing fit" && partial(ecg) && ...
+            q.original.max_difference_ms(ecg)<=25 && consistent_ecg(w(cardiac,:),fit,cuts,delivered)
         role(ecg) = "partial support";
     elseif ismember(role(ecg),["agreeing fit","partial support"])
         role(ecg) = "position bias";

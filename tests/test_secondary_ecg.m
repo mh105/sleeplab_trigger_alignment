@@ -156,22 +156,50 @@ for reference = ["Mastoid","EOG_M2"]
 end
 end
 
-function testPartialSupportNeedsIndependentDrift(testCase)
+function testSegmentBiasCanTiltRawDriftWithoutLosingSupport(testCase)
+% Two trigger segments share one scalp clock. A smaller bias in the
+% second segment tilts the raw ECG fit by more than 10 ms.
+[w,c,p] = fixture(["Mastoid","ECG"],18,18);
+c.start_sec = [0;6000];
+w.segment = 1+(w.time_sec>=6000);
+w.local_sec = w.time_sec-6000*(w.segment-1);
+p.codes(:) = 3;
+p.episodes = w.segment;
+late = w.pair=="ECG" & w.segment==2;
+w.delay_sec(late) = w.delay_sec(late)-.009;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyFalse(testCase,f.review_required)
+verifyEqual(testCase,f.reference,"Mastoid")
+verifyEqual(testCase,f.partial_support,"ECG")
+verifyEqual(testCase,physiology_delay(f,w.time_sec),.4+3e-6*w.time_sec,'AbsTol',1e-10)
+after = w;
+after.delay_sec = after.delay_sec-physiology_delay(f,w.time_sec);
+[delivery,~,issue] = verify_physiology_alignment(w,after,f,c.duration_sec,[]);
+verifyEmpty(testCase,issue)
+for report = {f.corroboration,delivery.corroboration}
+    r = report{1};
+    i = r.pair=="ECG";
+    verifyEqual(testCase,r.role(i),"partial support")
+    verifyLessThan(testCase,r.raw_drift_difference_ms(i),-10)
+    verifyEqual(testCase,r.drift_difference_ms(i),0,'AbsTol',1e-9)
+end
+end
+
+function testPartialSupportChecksRawDistanceAndRefittedDrift(testCase)
 [w,c,p] = fixture(["EOG_M2","ECG"],19,13);
 f = fit_recording_drift(w,c,{},"continuous",[],p);
-% Challenge the independent model while keeping the successfully
-% cross-validated adjusted model and its matched observations fixed.
 i = f.corroboration.pair=="ECG";
 far = f;
 far.secondary_ecg.original.max_difference_ms(i) = 26;
 r = corroborate_physiology(w,far);
 verifyEqual(testCase,r.role(i),"position bias")
-f.pair_models_sec(i,2) = f.pair_models_sec(i,2)+.011;
+% Keep the raw slope in agreement and challenge only the refit.
+f.secondary_ecg.model_sec(2) = f.secondary_ecg.model_sec(2)+.010003;
 [r,issue] = corroborate_physiology(w,f);
-verifyEmpty(testCase,issue)
-verifyEqual(testCase,r.role(i),"position bias")
-verifyEqual(testCase,r.raw_drift_difference_ms(i),11,'AbsTol',1e-9)
-verifyEqual(testCase,r.drift_difference_ms(i),0,'AbsTol',1e-9)
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:ConflictingEstimates')
+verifyEqual(testCase,r.role(i),"conflict")
+verifyEqual(testCase,r.raw_drift_difference_ms(i),0,'AbsTol',1e-9)
+verifyEqual(testCase,r.drift_difference_ms(i),10.003,'AbsTol',1e-9)
 end
 
 function testSparseECGWithoutIndependentDriftStaysOnHold(testCase)
