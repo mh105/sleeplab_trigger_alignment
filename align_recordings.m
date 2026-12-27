@@ -797,11 +797,12 @@ if ~isempty(terminal)
 end
 for k = 1:numel(probes)
     probe = probes{k};
+    s = probe.candidate.segment;
     timing = [];
-    if probe.status=="retained" && ~isempty(recording_fit)
-        timing = correction(probe.candidate.segment);
+    if ~isempty(recording_fit)
+        timing = correction(s);
     end
-    h = plot_drift_zone(probe,timing,[]);
+    h = plot_drift_zone(probe,timing,[],measurements{s},channel_mapping,probes);
     figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
         subject_code,4,sprintf('6_drift_zone%02d',k));
 end
@@ -919,7 +920,7 @@ for s = 1:n_segments
         fprintf('  EDF zone %d, applied change %+.2f ms, segment %d.\n',k,zone(3)*1000,s)
         disp(summary)
         writetable(summary,sprintf('%s_zone%02d_delivery.csv',recording_base,k))
-        h = plot_drift_zone(probes{k},correction(s),issue);
+        h = plot_drift_zone(probes{k},correction(s),issue,measurements{s},channel_mapping,probes);
         figure_cleanup{end+1} = save_and_track_alignment_figure(h,clinical_directory, ...
             subject_code,6,sprintf('drift_zone%02d_delivery',k));
         if isempty(zone_failure), zone_failure = issue; end

@@ -1674,12 +1674,26 @@ original and matched coverage, residuals and flank differences. When short
 windows supply coverage, `gap` includes the regular endpoints, eligible
 observations, selected centers and maximum spacing in seconds.
 `step4_6_drift_zoneNN.png` shows each candidate, including rejected ones.
-Green circles on the coverage panel identify the displayed pair's short
-windows selected for the initial gap check. Delivery can select a different
-triple from the same eligible measurements if a window fails confirmation.
-`step6_drift_zoneNN_delivery.png` compares an applied correction with the
-remeasured signal. The diagnostic time axis starts at the segment's first
-matched pulse. `recording_fit.zones` uses recording-wide EDF time.
+The left column shows the wider neighborhood, normally 12 minutes on
+either side of the change. The right column zooms in on the fitted ramp
+or, if unavailable, the original candidate. Both columns use time from
+the segment's first matched pulse. The four pairs share one delay scale
+in milliseconds. The first row identifies the pair used for the local fit.
+The orange ramp and dashed alternative jump appear only there, over the
+interval used for fitting. The shaded band marks the proposed ramp across
+rows. The green line shows the recording model when available. A proposed
+duration shorter than one window cannot be resolved from those measurements.
+
+Markers distinguish accepted 10 s, 20 s and regular observations. An ECG
+fit based on individual beats also shows the QRS measurements. Overlapping
+probes in the same segment can supply extra context in the wider view.
+The plot counts each center once per pair and window length. No additional
+observations enter the fit. Triangles mark off-scale delays. The coverage
+panel refers to the original probe. Green circles identify short windows
+selected for the initial gap check. Delivery can select a different triple
+from the same eligible measurements if a window fails confirmation.
+`step6_drift_zoneNN_delivery.png` adds the local pair's confirmed residuals
+after resampling. `recording_fit.zones` uses recording-wide EDF time.
 
 For a change through the last trigger, the MAT file stores `terminal`
 with the initial and revalidated fits, optional secondary fit, original
