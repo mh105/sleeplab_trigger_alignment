@@ -6,7 +6,6 @@ function [proposal,estimates] = refit_ecg_positions(fit,windows,blocks)
 proposal = [];
 estimates = table();
 if fit.reference~="ECG" || isempty(blocks) || ~isfield(fit,'ecg_position') || ...
-        (isfield(fit,'trigger_mode') && fit.trigger_mode~="continuous") || ...
         (isfield(fit,'restarts') && ~isempty(fit.restarts))
     return
 end
@@ -48,6 +47,7 @@ for k = 1:height(keys)
         training(use,j) = estimate(part(train,:));
     end
     gains = [];
+    tested_episodes = [];
     for e = unique(w.episode(use))'
         here = use & w.episode==e;
         for j = unique(w.bin(here))'
@@ -61,6 +61,7 @@ for k = 1:height(keys)
             training(rows,j) = pred;
             tested = part.episode==e & part.bin==j;
             if any(tested)
+                tested_episodes(end+1) = e; %#ok<AGROW>
                 target = estimate(part(tested,:));
                 % Compare with one constant, balancing codes so that one
                 % long or frequently recurring position cannot dominate.
@@ -72,27 +73,20 @@ for k = 1:height(keys)
             end
         end
     end
-    if numel(gains)<2 || nnz(use & isfinite(held))<.8*nnz(use), continue, end
+    if numel(unique(tested_episodes))<2 || nnz(use & isfinite(held))<.8*nnz(use), continue, end
     bias(use) = center;
-    gain(k) = median(gains);
+    if ~isempty(gains), gain(k) = median(gains); end
 end
 valid = isfinite(bias) & isfinite(held) & all(isfinite(training),2);
-if nnz(valid)<.8*height(w) || numel(unique(w.code(valid)))<2, return, end
-% Evidence of a position effect must exist within a segment. Different
-% positions observed only on opposite sides of a disconnect do not qualify.
-% Require the effect in the same scalp derivation. Switching from one
-% lead to another at a turn can otherwise mimic a change in ECG bias.
-supported = false;
-for i = find(isfinite(gain))'
-    for j = find(isfinite(gain) & keys.segment==keys.segment(i) & (1:height(keys))'>i)'
-        change = median(evidence(i,:),'omitnan')-median(evidence(j,:),'omitnan');
-        delta = evidence(i,:)-evidence(j,:);
-        if abs(change)>=.005 && any(sign(change)*delta>=.005)
-            supported = true;
-        end
-    end
+if ~any(valid) || nnz(valid)<.8*height(w), return, end
+% An independently reproducible bias is worth correcting even when its
+% variation across positions is small. Keep the gain over one constant
+% as a diagnostic. A switch of scalp leads must not create a bias change.
+supported = ismember(keys,w(valid,{'segment','code'}),'rows');
+for s = unique(keys.segment(supported))'
+    rows = supported & keys.segment==s;
+    if ~any(all(isfinite(evidence(rows,:)),1)), return, end
 end
-if ~supported || mean(gain,'omitnan')<.001, return, end
 if any(blocks.status=="conflict") || any(abs(held(valid)-bias(valid))>.005)
     error('fit_physiology_alignment:ECGPositionConflict', ...
         'ECG position bias or waveform polarity did not reproduce across episodes.')
@@ -144,7 +138,7 @@ q.scored_p95_sec = p95(w.scored_holdout_sec(valid));
 q.raw_p95_sec = p95(w.raw_holdout_sec(valid));
 q.windows = w;
 proposal.ecg_position = q;
-for k = find(isfinite(gain))'
+for k = find(supported)'
     use = valid & w.segment==keys.segment(k) & w.code==keys.code(k);
     if ~any(use), continue, end
     score = p95(w.scored_holdout_sec(use));

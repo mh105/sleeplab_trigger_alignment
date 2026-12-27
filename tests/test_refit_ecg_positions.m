@@ -54,17 +54,31 @@ verifyEqual(testCase,new.ecg_position.windows.withheld_bias_sec(1),.006,'AbsTol'
 verifyEqual(testCase,new.ecg_position.windows.expected_sec(1),.006,'AbsTol',1e-8)
 end
 
-function testConstantOrUnsupportedBiasDoesNotRefit(testCase)
+function testInsufficientEvidenceDoesNotRefit(testCase)
 [f,w,b] = example();
 verifyEmpty(testCase,refit_ecg_positions(f,w,b(1:2,:)))
-a = b;
-a.bias_sec(:) = .010;
-verifyEmpty(testCase,refit_ecg_positions(f,w,a))
 a = b;
 a.episode(:) = 1;
 verifyEmpty(testCase,refit_ecg_positions(f,w,a))
 f.reference = "Mastoid";
 verifyEmpty(testCase,refit_ecg_positions(f,w,b))
+end
+
+function testReproducibleSmallOrConstantBiasRefits(testCase)
+for variation = [0 .001 .004]
+    [f,w,b,clock] = example();
+    b.bias_sec = .009+variation*(b.code==3);
+    code = f.ecg_position.windows.code;
+    w.delay_sec = physiology_delay(clock,w.time_sec)+.009+variation*(code==3);
+    f = fit_physiology_alignment(w,12000,[],[0 12000],clock.zones);
+    f.ecg_position = ecg_position_report(w,f,code,ceil(w.time_sec/600),60);
+    [new,est] = refit_ecg_positions(f,w,b);
+    assertNotEmpty(testCase,new)
+    verifyEqual(testCase,est.bias_ms,[9+1000*variation;9],'AbsTol',1e-9)
+    verifyEqual(testCase,new.offset_sec,clock.offset_sec,'AbsTol',1e-10)
+    verifyEqual(testCase,new.drift_sec_per_sec,clock.drift_sec_per_sec,'AbsTol',1e-10)
+    verifyEqual(testCase,new.zones,clock.zones)
+end
 end
 
 function testChangingOrUnsupportedWindowsGetNoBias(testCase)
@@ -74,6 +88,23 @@ new = refit_ecg_positions(f,w,b);
 assertNotEmpty(testCase,new)
 verifyEqual(testCase,expected_ecg_bias(new,w(40,:)),0)
 verifyEqual(testCase,new.accepted_counts(new.pair_names=="ECG"),height(w)-1)
+end
+
+function testRepeatedSinglePositionOnLeadingClock(testCase)
+[~,w,b,clock] = example();
+b.code(:) = 3;
+b.bias_sec(:) = .011;
+w.delay_sec = physiology_delay(clock,w.time_sec)+.011;
+f = fit_physiology_alignment(w,12000,[],[0 12000],clock.zones);
+f.trigger_mode = "leading";
+f.ecg_position = ecg_position_report(w,f,3*ones(height(w),1),ceil(w.time_sec/600),60);
+[new,est] = refit_ecg_positions(f,w,b);
+assertNotEmpty(testCase,new)
+verifyEqual(testCase,new.trigger_mode,"leading")
+verifyEqual(testCase,new.offset_sec,clock.offset_sec,'AbsTol',1e-10)
+verifyEqual(testCase,est.bias_ms,11,'AbsTol',1e-9)
+verifyTrue(testCase,isnan(est.held_gain_ms))
+verifyTrue(testCase,new.review_required)
 end
 
 function testOppositeEvidenceAndPolarity(testCase)

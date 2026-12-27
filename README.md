@@ -1280,8 +1280,9 @@ Unresolved candidates keep `review_required` set.
 
 #### Refit ECG delays by position
 
-For an ECG reference with continuous triggers and no modeled clinical
-restart, [measure ECG minus scalp delay](helper_functions/measure_ecg_position_bias.m)
+For an ECG reference without a modeled clinical restart, attempt a refit
+as soon as the original clock passes its checks and the position and
+scalp evidence are available. [Measure ECG minus scalp delay](helper_functions/measure_ecg_position_bias.m)
 at shared centers. Recenter the scalp correlation sums on each concurrent
 ECG observation before pooling within a position episode and recording
 tenth. A common clock error cancels in this difference. Each block needs
@@ -1301,16 +1302,16 @@ The [position refit](helper_functions/refit_ecg_positions.m) uses these
 provisional safeguards.
 
 1. Require at least ten contributing centers, two separate episodes and
-   two recording tenths per position in a single derivation. At least one
-   derivation must show a change of 5 ms or more between supported codes
-   in the same segment, consistent with the pooled direction. Simultaneous
+   two recording tenths per position in a single derivation. Require a
+   common scalp derivation across supported codes within each segment.
+   Reproducible small or constant biases also qualify. Simultaneous
    leads do not add minutes. Exclude estimates over 25 ms in magnitude or
    with more than 5 ms spread between derivations.
 2. Withhold each tenth from calibration and clock fitting. To score a
    window, also exclude its position episode and adjacent filter padding
    from its bias estimate. Require predictions for at least 80% of accepted
-   ECG observations, agreement with the final bias within 5 ms and a mean
-   gain across supported positions of at least 1 ms over a constant.
+   ECG observations and agreement with the final bias within 5 ms. Report
+   gain over a constant when estimable. It does not gate a refit.
 3. Subtract the bias from supported ECG delays and repeat the recording
    fit, preserving verified rate changes. Changing or unknown positions
    cannot train the clock. Retest drift boundaries and ordinary intervals.
