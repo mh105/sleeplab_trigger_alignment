@@ -524,6 +524,23 @@ if ~isempty(recording_fit) && any(pooled.pair=="ECG" & pooled.status=="accepted"
         header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
     info = ecg_position_report(pooled,recording_fit,codes,episodes,range_report.physiology_window_sec);
     if ~isempty(info.summary)
+        % A rapid ECG fit has one intercept. Use a frozen bias for that
+        % intercept only if the entire probe has a single native position.
+        for j = 1:numel(recording_fit.zone_probes)
+            k = recording_fit.zone_probes(j);
+            p = probes{k};
+            if ~isfield(p,'edge') || p.pair~="ECG", continue, end
+            s = p.candidate.segment;
+            center = table(s,mean(p.interval_sec),'VariableNames',{'segment','local_sec'});
+            code = ecg_position_windows(center,matched_segments,edf_input,header_all, ...
+                signalHeader_all,signalCell_all,diff(p.interval_sec));
+            if ~isfinite(code), continue, end
+            era = 1;
+            if isfield(recording_fit,'restarts')
+                era = era+sum(clock.start_sec(s)+center.local_sec>=recording_fit.restarts.gap_end_sec);
+            end
+            info.edges(j) = struct('probe',k,'segment',s,'era',era,'code',code,'bias_sec',0);
+        end
         recording_fit.ecg_position = info;
         fprintf('  ECG by position before calibration. Within-position drift difference over usable time %+.2f ms.\n', ...
             1000*info.drift_difference_sec)

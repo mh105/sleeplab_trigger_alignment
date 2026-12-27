@@ -154,6 +154,18 @@ end
 if isfield(fit,'boundary_errors_sec') && ~isempty(fit.boundary_errors_sec)
     t = fit.boundary_times_sec;
     proposal.boundary_errors_sec = fit.boundary_errors_sec+physiology_delay(proposal,t)-physiology_delay(fit,t);
+    if isfield(q,'edges')
+        for j = 1:numel(q.edges)
+            a = q.edges(j);
+            if isempty(a.probe), continue, end
+            use = valid & w.segment==a.segment & w.era==a.era & w.code==a.code;
+            if ~any(use), continue, end
+            q.edges(j).bias_sec = median(bias(use));
+            % Each fast probe contributes two consecutive boundary errors.
+            idx = 2*j-1:2*j;
+            proposal.boundary_errors_sec(idx) = proposal.boundary_errors_sec(idx)+q.edges(j).bias_sec;
+        end
+    end
     if any(abs(proposal.boundary_errors_sec)>.015)
         error('fit_physiology_alignment:LocalDisagreement','Position refit failed the 15 ms drift boundary check.')
     end

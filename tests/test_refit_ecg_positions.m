@@ -158,6 +158,19 @@ f.boundary_errors_sec(2) = -.009;
 verifyError(testCase,@() refit_ecg_positions(f,w,b),'fit_physiology_alignment:LocalDisagreement')
 end
 
+function testECGEdgeUsesStablePositionOnBothKnots(testCase)
+[f,w,b] = example();
+f.boundary_errors_sec = [-.005;-.005];
+f.boundary_times_sec = [0;300];
+f.ecg_position.edges = struct('probe',1,'segment',1,'era',1,'code',3,'bias_sec',0);
+new = refit_ecg_positions(f,w,b);
+verifyEqual(testCase,new.boundary_errors_sec,[0;0],'AbsTol',1e-10)
+p.candidate.segment = 1;
+p.status = "accepted";
+out = label_gap_positions({p},new,[],[],[],[],[]);
+verifyEqual(testCase,out{1}.position_bias_sec,.016,'AbsTol',1e-10)
+end
+
 function testSegmentHoldoutUsesCorrectedRows(testCase)
 [~,w,b,clock] = example();
 w.segment(81:90) = 2;

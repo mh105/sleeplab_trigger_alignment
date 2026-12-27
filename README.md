@@ -965,6 +965,12 @@ other available signals for contradictions. Freeze the accepted change
 before scanning the remaining delays. After resampling,
 [verify the delivered change](helper_functions/verify_boundary_drift.m)
 in the interior and check the ordinary flank, free boundary and endpoint.
+The delivery filter excludes one minute at the edge. Require at least
+five verifiable interior observations beyond that guard and apply the
+gap limit over the remaining span. If a rapid ECG probe stays in one
+position throughout, a verified position refit can supply a fixed bias
+for its two boundary predictions and delivery checks. Retain the raw
+delays to check reproduction of the signed change.
 
 #### Sustained changes with a return to the ordinary rate
 

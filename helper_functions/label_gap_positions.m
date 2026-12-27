@@ -3,6 +3,11 @@ function probes = label_gap_positions(probes,fit,segments,edf,header,meta,signal
 % Gaps and changes of position receive no inferred bias. These brief
 % observations verify coverage only and never participate in calibration.
 estimates = fit.ecg_position.estimates;
+if isfield(fit.ecg_position,'edges')
+    for a = fit.ecg_position.edges
+        if ~isempty(a.probe), probes{a.probe}.position_bias_sec = a.bias_sec; end
+    end
+end
 for k = 1:numel(probes)
     p = probes{k};
     s = p.candidate.segment;

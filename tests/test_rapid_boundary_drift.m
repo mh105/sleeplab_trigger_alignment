@@ -114,3 +114,29 @@ for i = 1:2
     verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualChange')
 end
 end
+
+function testTwoMinuteECGChangeWithFilterGuard(testCase)
+for edge = ["start" "end"]
+    z = [0 120 .014];
+    if edge=="end", z = [14280 14400 .014]; end
+    p = example(edge,z);
+    t = (p.interval_sec(1)+4:1:p.interval_sec(2)-4)';
+    model = struct('offset_sec',.28,'drift_sec_per_sec',4e-6,'zones',z);
+    bias = .012;
+    p.before = table(t,physiology_delay(model,t)+bias,ones(size(t)),repmat("accepted",size(t)), ...
+        'VariableNames',{'time_sec','delay_sec','peak_r','status'});
+    p.width_sec = .25;
+    p.position_bias_sec = bias;
+    after = p.before(t>=64 & t<=14336,:);
+    after.delay_sec(:) = bias;
+    [report,issue,confirmed] = verify_boundary_drift(p,after,z,model);
+    verifyEmpty(testCase,issue)
+    verifyEqual(testCase,report.status,repmat("verified",4,1))
+    verifyEqual(testCase,confirmed.raw_delay_sec,repmat(bias,height(confirmed),1))
+    verifyEqual(testCase,confirmed.delay_sec,zeros(height(confirmed),1))
+    % A real timing error cannot be absorbed by the fixed prediction.
+    after.delay_sec(:) = bias+.021;
+    [~,issue] = verify_boundary_drift(p,after,z,model);
+    verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualDelay')
+end
+end

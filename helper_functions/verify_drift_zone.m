@@ -1,4 +1,4 @@
-function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width_sec,terminal)
+function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width_sec,terminal,edge_guard_sec)
 %VERIFY_DRIFT_ZONE Check delivered delays locally without fitting a new line.
 % BEFORE and AFTER contain one segment-local pair. Use the same observation
 % width as fit_drift_zone (seconds). Positive and negative changes receive
@@ -6,6 +6,7 @@ function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width
 % TERMINAL is used by verify_terminal_drift when the right edge is the
 % recording boundary. There is no return to ordinary drift to verify.
 if nargin<5, terminal = false; end
+if nargin<6, edge_guard_sec = 0; end
 u = zone(1);
 v = zone(2);
 assert(all(isfinite([u v width_sec])) && width_sec>0 && u<v, ...
@@ -80,7 +81,7 @@ for i = 1:height(summary)
             (i==2 && ~(any(times<u) && any(times>u))) || ...
             (region(i)=="end" && ~(any(times<v) && any(times>v))) || ...
             (region(i)=="tail" && ~any(times>=v-120)) || ...
-            (i==3 && max(diff([u; times; v]))>0.45*(v-u))
+            (i==3 && max(diff([u; times; v-edge_guard_sec]))>0.45*(v-u-edge_guard_sec))
         summary.status(i) = "insufficient evidence";
     elseif summary.p95_abs_sec(i)>0.015 || abs(summary.median_sec(i))>0.010
         summary.status(i) = "residual delay";

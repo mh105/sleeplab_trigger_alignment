@@ -76,6 +76,15 @@ if boundary
     probe.candidate.pair = probe.pair;
     probe.candidate.center_sec = mean(z(1:2));
     probe.candidate.contrast_sec = z(3);
+    % High-pass delivery excludes one minute at the true endpoint. An
+    % unobservable change must go to review before resampling.
+    t = probe.before.time_sec(probe.before.status=="accepted");
+    if probe.edge=="start", t = z(2)-t; else, t = t-z(1); end
+    if nnz(t>=probe.width_sec/2 & t<=diff(z(1:2))-60-3-probe.width_sec/2)<5
+        probe.status = "review";
+        probe.reason = "Insufficient interior evidence beyond the delivery filter guard";
+        return
+    end
 elseif probe.status=="accepted" && (sign(z(3))~=sign(probe.candidate.contrast_sec) || ...
         abs(mean(z(1:2))-probe.candidate.center_sec)>300 || ...
         abs(z(3)-probe.candidate.contrast_sec)>max(0.005,abs(z(3))/2))

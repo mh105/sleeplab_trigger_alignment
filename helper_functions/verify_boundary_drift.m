@@ -4,6 +4,11 @@ function [summary,issue,confirmed] = verify_boundary_drift(probe,after,zone,cloc
 % tests apply at either edge. Keep output times in segment coordinates.
 before = probe.before;
 width = probe.width_sec;
+% A stable position may explain a fixed discrepancy between the fine ECG
+% measurements and the refitted clock. It never alters the observed rate.
+bias = 0;
+if isfield(probe,'position_bias_sec'), bias = probe.position_bias_sec; end
+after.delay_sec = after.delay_sec-bias;
 reverse = probe.edge=="start";
 oriented = zone;
 if reverse
@@ -17,7 +22,11 @@ end
 if width<1
     before = before(before.time_sec<=oriented(2)-60,:);
 end
-[summary,issue,confirmed] = verify_drift_zone(before,after,oriented,width,true);
+% Apply the gap limit to the observable portion only. Still require five
+% actual interior matches and coverage near the physical boundary.
+[summary,issue,confirmed] = verify_drift_zone(before,after,oriented,width,true,60);
+confirmed.raw_delay_sec = confirmed.delay_sec+bias;
+summary.expected_bias_ms = repmat(1000*bias,height(summary),1);
 if reverse
     summary = summary(end:-1:1,:);
     summary.region = ["head";"interior";"end";"after"];
@@ -37,7 +46,7 @@ in = t>=zone(1)+width/2 & t<=zone(2)-width/2;
 t = t(in);
 w = probe.before(probe.before.status=="accepted",:);
 source = interp1(w.time_sec,1:height(w),t,'nearest','extrap');
-err = confirmed.delay_sec(in)-w.delay_sec(source)+physiology_delay(clock,t);
+err = confirmed.raw_delay_sec(in)-w.delay_sec(source)+physiology_delay(clock,t);
 [a,b] = find(triu(true(numel(t)),1));
 change = diff(zone(1:2))*median((err(b)-err(a))./(t(b)-t(a)));
 summary.change_error_ms(summary.region=="interior") = 1000*change;
