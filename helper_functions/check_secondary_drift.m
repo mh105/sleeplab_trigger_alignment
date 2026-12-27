@@ -12,6 +12,11 @@ if ~isfield(fit,'trigger_mode') || fit.trigger_mode~="continuous" || ...
     return
 end
 reliable = [fit.support(:);fit.partial_support(:)];
+% A position-calibrated ECG supports recording-wide timing only. Its
+% unadjusted fine-grid peaks cannot adjudicate a different local dispute.
+if isfield(fit,'secondary_ecg') && fit.secondary_ecg.global_check
+    reliable(reliable=="ECG") = [];
+end
 if isfield(p,'contrasts') && any(p.contrasts.pair~=c.pair & ...
         ismember(p.contrasts.pair,reliable) & sign(p.contrasts.contrast_sec)==sign(c.contrast_sec))
     reason = "Another comparison proposed the same local change";

@@ -111,7 +111,7 @@ if isfield(timing,'corroboration')
         idx = find(rows);
         comparisons.status(idx(isnan(state))) = "unsupported position";
     end
-    [report,issue] = corroborate_physiology(comparisons,timing);
+    [report,issue] = corroborate_physiology(comparisons,timing,true);
     if isempty(failure), failure = issue; end
     % Verify the *same* supporting methods. A new peak or a different
     % method after resampling cannot substitute for lost corroboration.
@@ -131,8 +131,10 @@ if isfield(timing,'corroboration')
         if ~isempty(err)
             report.reproduction_p95_ms(i) = 1000*err(ceil(0.95*numel(err)));
         end
+        % A calibrated ECG used for partial support still owes the full
+        % reproduction and endpoint checks of its independent raw fit.
         full = ismember(original.role(i),["agreeing fit","ECG bias"]) || ...
-            (original.role(i)=="position bias" && timing.pair_status(i)=="eligible");
+            (report.position_corrected(i) && timing.pair_status(i)=="eligible");
         if ~isempty(failure) || ~full
             continue
         end

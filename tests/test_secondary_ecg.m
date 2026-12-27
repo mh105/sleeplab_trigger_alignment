@@ -14,7 +14,8 @@ f = fit_recording_drift(w,c,{},"continuous",[],p);
 verifyEqual(testCase,f.reference,"EOG_M2")
 verifyEqual(testCase,f.support,["EOG_M2","EOG_bipolar"])
 verifyFalse(testCase,f.review_required)
-verifyEqual(testCase,f.corroboration.role(f.corroboration.pair=="ECG"),"position bias")
+verifyEqual(testCase,f.corroboration.role(f.corroboration.pair=="ECG"),"partial support")
+verifyEqual(testCase,f.partial_support,"ECG")
 verifyEqual(testCase,physiology_delay(f,w.time_sec),.4+3e-6*w.time_sec,'AbsTol',1e-10)
 % The visit spanning 1200 s crosses the first tenth. Other visits to
 % this same position also occur in the first tenth. Exclude both sets.
@@ -72,12 +73,76 @@ end
 verifyError(testCase,@()fit_recording_drift(w,c,{},"leading",[],p),id)
 end
 
-function testAdjustedECGCannotCorroborateItself(testCase)
+function testAdjustedECGCanPartiallySupportScalpTiming(testCase)
+for reference = ["Mastoid","EOG_M2"]
+    [w,c,p] = fixture([reference,"ECG"],19,13);
+    f = fit_recording_drift(w,c,{},"continuous",[],p);
+    verifyFalse(testCase,f.review_required)
+    verifyEqual(testCase,f.support,reference)
+    verifyEqual(testCase,f.partial_support,"ECG")
+    row = f.corroboration(f.corroboration.pair=="ECG",:);
+    verifyTrue(testCase,row.position_corrected)
+    verifyEqual(testCase,row.raw_drift_difference_ms,0,'AbsTol',1e-9)
+    verifyEqual(testCase,row.drift_difference_ms,0,'AbsTol',1e-9)
+    verifyEqual(testCase,physiology_delay(f,w.time_sec),.4+3e-6*w.time_sec,'AbsTol',1e-10)
+    verifyFalse(testCase,ismember("ECG",pooled_physiology_pairs(f)))
+    a = w;
+    a.delay_sec = a.delay_sec-physiology_delay(f,a.time_sec);
+    [delivery,~,issue] = verify_physiology_alignment(w,a,f,c.duration_sec,[]);
+    verifyEmpty(testCase,issue)
+    verifyEqual(testCase,delivery.corroboration.role(f.corroboration.pair=="ECG"),"partial support")
+end
+end
+
+function testPartialSupportNeedsIndependentDrift(testCase)
 [w,c,p] = fixture(["EOG_M2","ECG"],19,13);
 f = fit_recording_drift(w,c,{},"continuous",[],p);
+% Challenge the independent model while keeping the successfully
+% cross-validated adjusted model and its matched observations fixed.
+i = f.corroboration.pair=="ECG";
+far = f;
+far.secondary_ecg.original.max_difference_ms(i) = 26;
+r = corroborate_physiology(w,far);
+verifyEqual(testCase,r.role(i),"position bias")
+f.pair_models_sec(i,2) = f.pair_models_sec(i,2)+.011;
+[r,issue] = corroborate_physiology(w,f);
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,r.role(i),"position bias")
+verifyEqual(testCase,r.raw_drift_difference_ms(i),11,'AbsTol',1e-9)
+verifyEqual(testCase,r.drift_difference_ms(i),0,'AbsTol',1e-9)
+end
+
+function testSparseECGWithoutIndependentDriftStaysOnHold(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],21,16);
+w.status(w.pair=="ECG" & w.time_sec>9600) = "weak";
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyEmpty(testCase,f.secondary_ecg.model_sec)
 verifyTrue(testCase,f.review_required)
-verifyEqual(testCase,f.support,"EOG_M2")
-verifyFalse(testCase,ismember("ECG",pooled_physiology_pairs(f)))
+verifyEmpty(testCase,f.partial_support)
+verifyEqual(testCase,f.corroboration.role(f.corroboration.pair=="ECG"),"position bias")
+end
+
+function testPartialECGRejectsUnexplainedRunsAndLostEndpoints(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],19,13);
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+idx = find(w.pair=="ECG");
+% Three consecutive samples fit under the p95 budget of either position.
+bad = w;
+bad.delay_sec(idx(43:45)) = bad.delay_sec(idx(43:45))+.055;
+held = fit_recording_drift(bad,c,{},"continuous",[],p);
+verifyTrue(testCase,held.review_required)
+verifyEmpty(testCase,held.partial_support)
+after = w;
+after.delay_sec = after.delay_sec-physiology_delay(f,w.time_sec);
+bad = after;
+bad.delay_sec(idx(43:45)) = bad.delay_sec(idx(43:45))-.055;
+[~,~,issue] = verify_physiology_alignment(w,bad,f,c.duration_sec,[]);
+verifyEqual(testCase,issue.identifier,'verify_physiology_alignment:LostCorroboration')
+% An edge guard changes the coverage denominator but cannot remove the
+% requirement for independent evidence reaching both ends.
+after.status(idx(1:42)) = "edge";
+[~,~,issue] = verify_physiology_alignment(w,after,f,c.duration_sec,[]);
+verifyEqual(testCase,issue.identifier,'verify_physiology_alignment:LostCorroboration')
 end
 
 function testIndependentRestartAndSegmentChecks(testCase)

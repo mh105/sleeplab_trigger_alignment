@@ -1248,9 +1248,11 @@ search range or prediction checks cannot be recycled as partial support.
   This designation describes relative timing and cannot identify which
   hardware or waveform property caused the discrepancy.
 - With continuous triggers, a remaining ECG disagreement can invoke
-  [secondary ECG validation](#validate-ecg-by-position). A comparison
-  labeled `position bias` supplies no vote for the scalp clock. It stays
-  excluded from pooled corroboration as well.
+  [secondary ECG validation](#validate-ecg-by-position). If the original
+  ECG fit independently confirms drift, corrected ECG can provide
+  `partial support` for a scalp clock under the conditions below.
+  A comparison labeled `position bias` supplies no vote. Both roles
+  exclude this ECG from pooled corroboration.
 
 #### Pool weak waveforms for corroboration
 
@@ -1451,7 +1453,18 @@ output stay fixed. Leading mode retains its full verification requirements.
    Contradictory scalp timing, unstable polarity and conflicting restart
    shifts still require review. A previously agreeing raw ECG can retain
    its role when only a local delay needed validation.
-4. For a disputed local peak the original contrast, flanks and gaps
+4. Corrected ECG can provide partial support when its original full
+   fit passed validation, stayed within 25 ms of the scalp clock and
+   independently estimated accumulated drift within 10 ms of that clock.
+   The corrected observations must pass the usual shared-window coverage,
+   polarity, agreement and stability checks. Test them for unexplained
+   runs or trends within each uninterrupted interval, including times
+   without corresponding scalp observations. Repeat these checks after
+   resampling with the frozen predictions and retain the full ECG
+   reproduction and endpoint requirements. This partial support can clear
+   a single scalp fit. It cannot establish the absolute offset independently,
+   change the clock, resolve another local dispute or clear ECG-only timing.
+5. For a disputed local peak the original contrast, flanks and gaps
    must pass unchanged. Require simultaneous agreement at each disputed
    center and local confirmation of the scalp reference on both the
    regular grid and a 10 or 20 s grid. Other reliable comparisons can
@@ -1593,7 +1606,7 @@ recording-wide results.
 | Suffix | Contents |
 | --- | --- |
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
-| `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
+| `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks. For position-corrected secondary ECG, `position_corrected` identifies the comparison and `raw_drift_difference_ms` records the independent drift difference before calibration |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `_position_blocks.csv`, `_position_bias.csv` | ECG minus scalp measurements by episode and recording tenth, and summaries per derivation and position |
 | `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment, clinical interval and position |
