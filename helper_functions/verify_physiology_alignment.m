@@ -133,7 +133,7 @@ if isfield(timing,'corroboration')
         end
         % A calibrated ECG used for partial support still owes the full
         % reproduction and endpoint checks of its independent raw fit.
-        full = ismember(original.role(i),["agreeing fit","ECG bias"]) || ...
+        full = original.role(i)=="agreeing fit" || ...
             (report.position_corrected(i) && timing.pair_status(i)=="eligible");
         if ~isempty(failure) || ~full
             continue
@@ -144,10 +144,6 @@ if isfield(timing,'corroboration')
             failure = MException('verify_physiology_alignment:LostCorroboration', ...
                 'The delivered %s comparison does not reproduce its original evidence.',report.pair(i));
         end
-    end
-    if isempty(failure) && any(original.role=="ECG bias") && ~any(original.witness & report.witness)
-        failure = MException('verify_physiology_alignment:LostCorroboration', ...
-            'No original EOG comparison still resolves the Mastoid and ECG disagreement.');
     end
     if isempty(failure) && isscalar(timing.support) && ~isempty(timing.partial_support) && ...
             ~any(ismember(report.pair,timing.partial_support) & report.role=="partial support")

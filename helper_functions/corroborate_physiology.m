@@ -61,7 +61,6 @@ change_ms = nan(n,1);
 triples = zeros(n,1);
 favors_mastoid = nan(n,1);
 favors_ecg = nan(n,1);
-witness = false(n,1);
 partial = false(n,1);
 for i = 1:n
     rows = find(w.pair==pair(i));
@@ -108,27 +107,14 @@ for i = 1:n
     ecg_error = abs(w.delay_sec(idx(a))-w.delay_sec(cardiac(c)));
     favors_mastoid(i) = mean(mastoid_error+0.005<=ecg_error);
     favors_ecg(i) = mean(ecg_error+0.005<=mastoid_error);
-    witness(i) = median(mastoid_error)<=0.0075 && favors_mastoid(i)>=0.80 && ...
-        (eligible(i) || role(i)=="partial support");
 end
 
 % Preserve the normal pairwise limits, even when each model individually
 % agrees with the primary. Never waive contradictory noncardiac clocks.
 if ~agree(model,profiles,eligible)
-    scalp = eligible & pair~="ECG";
-    % A modest ECG projection bias can be set aside only when simultaneous
-    % EOG observations consistently favor Mastoid. No exception for restart
-    % shifts, divergent slopes, large offsets or opposite EOG evidence.
-    if ~position && eligible(ecg) && fit.reference=="Mastoid" && any(witness) && ...
-            isempty(cuts) && ~agree(model,profiles,[ref ecg]) && agree(model,profiles,scalp) && ...
-            all(range(profiles(eligible,:),1)<=0.025) && range(model(eligible,2))<=0.015 && ...
-            ~any(role=="conflict") && ~any(favors_ecg>=0.50)
-        role(ecg) = "ECG bias";
-    else
-        role(eligible & pair~=fit.reference) = "conflict";
-        issue = MException('fit_physiology_alignment:ConflictingEstimates', ...
-            'Conflicting delays, drift or restart shifts across %s.',strjoin(pair(eligible),', '));
-    end
+    role(eligible & pair~=fit.reference) = "conflict";
+    issue = MException('fit_physiology_alignment:ConflictingEstimates', ...
+        'Conflicting delays, drift or restart shifts across %s.',strjoin(pair(eligible),', '));
 end
 role(disagrees & role=="agreeing fit") = "conflict";
 if position
@@ -140,6 +126,14 @@ if position
         role(ecg) = "partial support";
     elseif ismember(role(ecg),["agreeing fit","partial support"])
         role(ecg) = "position bias";
+        if ismember('calibration',q.windows.Properties.VariableNames)
+            methods = unique(q.windows.calibration(isfinite(q.windows.expected_sec)));
+            if isscalar(methods) && methods=="constant"
+                role(ecg) = "constant bias";
+            elseif numel(methods)>1
+                role(ecg) = "mixed bias";
+            end
+        end
     else
         role(ecg) = "conflict";
     end
@@ -149,7 +143,7 @@ if isempty(issue) && any(role=="conflict")
         '%s consistently disagrees with %s in shared windows.',strjoin(pair(role=="conflict"),', '),fit.reference);
 end
 report = table(pair,role,max_difference_ms,drift_difference_ms,shared,bins,span_fraction, ...
-    median_abs_ms,within_limit,change_ms,triples,favors_mastoid,favors_ecg,witness, ...
+    median_abs_ms,within_limit,change_ms,triples,favors_mastoid,favors_ecg, ...
     position_corrected,raw_drift_difference_ms);
 end
 

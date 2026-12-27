@@ -54,26 +54,22 @@ verifyTrue(testCase,f.review_required)
 verifyEqual(testCase,f.partial_support,"Mastoid")
 end
 
-function testMastoidWithSmallECGBiasNeedsSimultaneousEOG(testCase)
+function testSimultaneousEOGCannotWaiveUnvalidatedECGBias(testCase)
 [m,e,a] = bias();
-f = fit_physiology_alignment([m;e;a],6000,[]);
+f = fit_physiology_alignment([m;a],6000,[]);
 verifyEqual(testCase,f.reference,"Mastoid")
 verifyEqual(testCase,f.support,"Mastoid")
 verifyEqual(testCase,f.partial_support,"EOG_bipolar")
 verifyEqual(testCase,f.offset_sec,-.112,'AbsTol',1e-10)
 verifyFalse(testCase,f.review_required)
-r = f.corroboration;
-verifyEqual(testCase,r.role(r.pair=="ECG"),"ECG bias")
-verifyEqual(testCase,r.triples(r.pair=="EOG_bipolar"),height(a))
-verifyTrue(testCase,r.witness(r.pair=="EOG_bipolar"))
-% A few points, a common beat alias, a disagreement with another scalp
-% comparison or no contemporaneous ECG cannot resolve a conflict.
+% The distributed EOG evidence supports Mastoid but cannot by itself
+% resolve an ECG conflict, even when all three peaks are simultaneous.
 bad = sample("EOG_M2",-.060);
 large = e; large.delay_sec = large.delay_sec+.3;
 far = e; far.delay_sec = far.delay_sec-.012*far.time_sec/6000;
 as_ecg = e(ismember(e.time_sec,a.time_sec),:); as_ecg.pair(:)="EOG_M2";
 disjoint = e; disjoint.status(ismember(e.time_sec,a.time_sec))="weak";
-for w = {[m;e],[m;e;a(1:6,:)],[m;large;a],[m;far;a],[m;bad;e;a],[m;e;a;as_ecg],[m;disjoint;a]}
+for w = {[m;e;a],[m;e],[m;e;a(1:6,:)],[m;large;a],[m;far;a],[m;bad;e;a],[m;e;a;as_ecg],[m;disjoint;a]}
     verifyError(testCase,@()fit_physiology_alignment(w{1},6000,[]), ...
         'fit_physiology_alignment:ConflictingEstimates')
 end
@@ -95,16 +91,16 @@ end
 
 function testDeliveryCannotLoseOrChangeSupport(testCase)
 [m,e,a] = bias();
-before = [m;e;a];
+before = [m;a];
 f = fit_physiology_alignment(before,6000,[]);
 after = before;
 after.delay_sec = before.delay_sec-physiology_delay(f,before.time_sec);
 [d,~,issue] = verify_physiology_alignment(before,after,f,6000,[]);
 verifyEmpty(testCase,issue)
-verifyTrue(testCase,any(d.corroboration.witness))
+verifyEqual(testCase,d.corroboration.role(d.corroboration.pair=="EOG_bipolar"),"partial support")
 after.status(after.pair=="EOG_bipolar")="weak";
 [~,~,issue] = verify_physiology_alignment(before,after,f,6000,[]);
-verifyNotEmpty(testCase,issue)
+verifyEqual(testCase,issue.identifier,'verify_physiology_alignment:LostCorroboration')
 e.delay_sec = m.delay_sec+.002;
 before = [m;e]; f = fit_physiology_alignment(before,6000,[]);
 after = before; after.delay_sec(:)=0;
@@ -140,21 +136,19 @@ status = repmat("accepted",100,1);
 w = table(time_sec,pair,delay_sec,peak_r,status);
 end
 
-function testExceptionRequiresDirectConflictAndStableSharedVotes(testCase)
+function testEOGAgreementAndPolarityDoNotOverridePairwiseLimits(testCase)
 m = sample("Mastoid",0);
 e = sample("ECG",.012);
 a = sample("EOG_M2",-.005);
-% The two ECG comparisons disagree only for EOG. This is not evidence
-% for overriding the ECG versus Mastoid limit.
+% ECG and EOG disagree although both are close to Mastoid.
 verifyError(testCase,@()fit_physiology_alignment([m;e;a],6000,[]), ...
     'fit_physiology_alignment:ConflictingEstimates')
 e.delay_sec = m.delay_sec+.02;
 a.delay_sec = m.delay_sec;
 b = sample("EOG_bipolar",.010);
-% A neutral EOG comparison need not vote for either candidate.
-f = fit_physiology_alignment([m;e;a;b],6000,[]);
-verifyFalse(testCase,f.review_required)
-verifyEqual(testCase,f.corroboration.role(3),"ECG bias")
+% One EOG comparison agrees exactly with Mastoid, the other is neutral.
+verifyError(testCase,@()fit_physiology_alignment([m;e;a;b],6000,[]), ...
+    'fit_physiology_alignment:ConflictingEstimates')
 % A strong global sign majority cannot stand in for stable polarity
 % on the small subset where all three measurements coincide.
 m.status(1:2:end)="weak";
@@ -164,17 +158,19 @@ verifyError(testCase,@()fit_physiology_alignment([m;e;a],6000,[]), ...
     'fit_physiology_alignment:ConflictingEstimates')
 end
 
-function testDeliveryMustPreserveTheOriginalEOGWitness(testCase)
-m = sample("Mastoid",0);
-e = sample("ECG",.020);
-a = sample("EOG_M2",0);
-b = sample("EOG_bipolar",.010);
-before = [m;e;a;b];
+function testNewPartialComparisonCannotReplaceLostSupport(testCase)
+[m,~,a] = bias();
+b = a;
+b.pair(:) = "EOG_M2";
+% The change between thirds disqualifies b as partial support.
+b.delay_sec(end-5:end) = b.delay_sec(end-5:end)+.012;
+before = [m;a;b];
 fit = fit_physiology_alignment(before,6000,[]);
+verifyEqual(testCase,fit.partial_support,"EOG_bipolar")
 after = before;
 after.delay_sec = before.delay_sec-physiology_delay(fit,before.time_sec);
-after.delay_sec(after.pair=="EOG_M2")=.010;
-after.delay_sec(after.pair=="EOG_bipolar")=0;
+after.delay_sec(after.pair=="EOG_M2")=0;
+after.status(after.pair=="EOG_bipolar")="weak";
 verifyError(testCase,@()verify_physiology_alignment(before,after,fit,6000,[]), ...
     'verify_physiology_alignment:LostCorroboration')
 end

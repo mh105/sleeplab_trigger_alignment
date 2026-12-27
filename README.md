@@ -39,8 +39,9 @@ repeatable ECG bias by body position. The pipeline subtracts verified
 biases from ECG observations and refits the common offset and drift.
 Otherwise it tests a constant offset adjustment. A turn never introduces
 a jump in the resampling clock.
-When a scalp comparison supplies the clock, repeatable position bias can
-explain a failed secondary ECG check while the scalp clock stays fixed.
+When a scalp comparison supplies the clock, a reproducible constant or
+position-dependent ECG bias can explain a failed secondary ECG check.
+The scalp clock stays fixed.
 A simultaneous clinical EDF flatline can qualify for a verified offset
 change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
@@ -1232,27 +1233,16 @@ search range or prediction checks cannot be recycled as partial support.
   `fit_physiology_alignment:ECGOnlyReviewRequired`. A single mastoid or
   EOG fit without ordinary or pooled support also stops for review.
   The plots, comparison table and model remain available for inspection.
-- An ECG waveform can have a reproducible timing bias. When Mastoid
-  and ECG disagree, first check whether EOG independently supports
-  Mastoid. Require simultaneous measurements
-  of all three methods in at least ten windows, with the same half-span
-  and three-bin requirements. EOG must be within 7.5 ms of Mastoid in
-  median absolute difference and at least 5 ms closer to Mastoid than to
-  ECG in at least 80% of those windows. Another distributed EOG comparison
-  favoring ECG by at least 5 ms in half or more of its simultaneous
-  measurements blocks this exception. It applies only without clinical
-  restart boundaries, with at most 25 ms separation across all eligible
-  profiles and 15 ms difference in accumulated drift. All noncardiac fits
-  must still agree. The report
-  marks ECG separately and excludes it from the supporting fits.
-  This designation describes relative timing and cannot identify which
-  hardware or waveform property caused the discrepancy.
-- With continuous triggers, a remaining ECG disagreement can invoke
+- With continuous triggers, an ECG disagreement can invoke
   [secondary ECG validation](#validate-ecg-by-position). If the original
   ECG fit independently confirms drift, corrected ECG can provide
   `partial support` for a scalp clock under the conditions below.
-  A comparison labeled `position bias` supplies no vote. Both roles
-  exclude this ECG from pooled corroboration.
+  A comparison labeled `position bias`, `constant bias` or `mixed bias`
+  supplies no vote. Calibrated ECG is excluded from pooled corroboration.
+  EOG can corroborate Mastoid through the ordinary checks. Its agreement
+  alone cannot dismiss an ECG conflict. A distributed EOG comparison
+  favoring ECG over Mastoid by at least 5 ms in half or more of the
+  simultaneous windows still blocks the fallback.
 
 #### Pool weak waveforms for corroboration
 
@@ -1447,13 +1437,37 @@ output stay fixed. Leading mode retains its full verification requirements.
    deviation from the corresponding position median. The ECG absolute
    error p95 must improve and stay within 15 ms overall and within each
    supported position. Unknown positions keep their raw errors.
-3. Recheck a failed recording-wide comparison with the predicted bias
+3. If the position model lacks coverage or improvement for a recording-wide
+   conflict, [test blocks of concurrent ECG and scalp evidence](helper_functions/secondary_ecg_blocks.m).
+   The raw ECG fit must be eligible, within 25 ms of the reference and
+   within 15 ms of its accumulated drift. Keep trigger segments and clinical
+   intervals separate, even for a zero restart step. Use paired medians
+   with at least five windows per episode and tenth. When evidence is
+   sparse, pool weak waveforms from the selected scalp comparison against
+   ECG, then try [clipping-masked fragments](#refit-ecg-delays-by-position)
+   if necessary. Pooled polarity must match the selected scalp signal.
+   A disagreement over 15 ms in a held-out block or a polarity conflict
+   stops the retry, even if other blocks agree.
+   - Prefer a repeatable position effect. Otherwise test a constant within
+     the interval by withholding one recording tenth at a time. Give each
+     tenth equal weight. Require three or more populated tenths spanning at
+     least half the interval's observed ECG time, ten contributing windows,
+     and ranges of at most 5 ms for both tenth and position medians.
+     Require a median gain of at least 1 ms over zero bias and every
+     held-out block error within 15 ms.
+   - Require predictions for at least 80% of ECG windows in each interval,
+     and check the ECG residuals and paired differences against 15 ms
+     within each supported calibration group. For a constant, check ECG
+     errors separately in each position, including brief stays without
+     paired scalp measurements. Unknown positions retain their raw
+     errors. No bias estimate is borrowed across intervals.
+4. Recheck a failed recording-wide comparison with the predicted bias
    removed from ECG alone. A full ECG model must still agree under
    block deletion. Only the diagnostic ECG model is fitted again.
    Contradictory scalp timing, unstable polarity and conflicting restart
    shifts still require review. A previously agreeing raw ECG can retain
    its role when only a local delay needed validation.
-4. Corrected ECG can provide partial support when its original full
+5. Corrected ECG can provide partial support when its original full
    fit passed validation, stayed within 25 ms of the scalp clock and
    independently estimated accumulated drift within 10 ms of that clock.
    The corrected observations must pass the usual shared-window coverage,
@@ -1464,7 +1478,7 @@ output stay fixed. Leading mode retains its full verification requirements.
    reproduction and endpoint requirements. This partial support can clear
    a single scalp fit. It cannot establish the absolute offset independently,
    change the clock, resolve another local dispute or clear ECG-only timing.
-5. For a disputed local peak the original contrast, flanks and gaps
+6. For a disputed local peak the original contrast, flanks and gaps
    must pass unchanged. Require simultaneous agreement at each disputed
    center and local confirmation of the scalp reference on both the
    regular grid and a 10 or 20 s grid. Other reliable comparisons can
@@ -1615,6 +1629,7 @@ recording-wide results.
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |
 | `_secondary_ecg.csv`, `_delivered_secondary_ecg.csv` | Secondary ECG fallback only. Raw ECG residuals, paired differences, held-out predictions, scored errors and delivery checks |
+| `_secondary_ecg_blocks.csv` | Block fallback only. Paired or pooled ECG minus scalp delays by segment, clinical interval, position episode and recording tenth |
 | `_ecg_sensitivity.csv` | Opposite-half scalp prediction errors for materially different drift estimates, when testable |
 | `_delivered_ecg_position.csv` | When active, raw ECG delays, expected biases and scored errors on the confirmed delivery grid |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
@@ -1876,8 +1891,9 @@ Repeat the corroboration checks on confirmed observations. Require at
 least ten confirmed interior windows and 80% retention with both ends
 represented for each other full fit. The 95th percentile absolute change
 from its expected residual must be at most 15 ms. This checks preservation
-of any observed lead bias. A required partial comparison or the EOG
-evidence used to resolve an ECG disagreement must survive delivery.
+of any observed lead bias. Required partial corroboration must survive
+delivery. Secondary ECG uses its frozen predictions and the same groups
+as before resampling, including one group per interval for a constant.
 For pooled evidence, remeasure the resampled waveform with the original
 window membership and retained sample counts. Each supporting comparison
 must confirm the same blocks at the same scale and polarity. The peak

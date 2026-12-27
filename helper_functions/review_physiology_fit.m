@@ -35,7 +35,4 @@ end
 if timing.review_required
     fprintf('  Ordinary windows require further corroboration. %s\n',timing.review_reason)
 end
-if any(report.role=="ECG bias")
-    fprintf('  *** ECG disagrees with Mastoid. Shared EOG measurements favor Mastoid. ***\n')
-end
 end
