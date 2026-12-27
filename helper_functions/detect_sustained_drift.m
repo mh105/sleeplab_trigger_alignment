@@ -46,10 +46,20 @@ for g = groups'
     % Bound the cost and keep the comparison local even on a very long night.
     % Fit in minutes and milliseconds, then convert back to EDF seconds.
     t = x.time_sec/60;
+    stop = clock.duration_sec;
+    opening = g(1)==1 && g(2)==0 && clock.usable_sec(1)==0;
+    terminal = g(1)==numel(clock.start_sec) && g(2)==size(cuts,1) && clock.usable_sec(2)==stop;
     candidates = table();
     for center = ceil((t(1)+15)/30)*30:30:t(end)-15
         near = abs(t-center)<=120;
         c = candidate(x,near,center,max(t(1),center-120),min(t(end),center+120),false);
+        % A single bend at a recording edge can masquerade as a return
+        % to ordinary drift with the opposite sign. Test both explanations
+        % before an interior proposal shortens the one-sided search.
+        if ~isempty(c) && ((opening && center<=120 && prefer_edge(x(near,:),c,0,1)) || ...
+                (terminal && stop/60-center<=120 && prefer_edge(x(near,:),c,stop,-1)))
+            continue
+        end
         candidates = [candidates;c]; %#ok<AGROW>
     end
     % Several scan centers can see the same change. Prefer the most
@@ -66,7 +76,7 @@ for g = groups'
     % this anchor to a later segment, usable range or clinical restart.
     % Give an observed interior onset priority. Its rise cannot serve as
     % the ordinary post-ramp rate for an earlier change.
-    if g(1)==1 && g(2)==0 && clock.usable_sec(1)==0
+    if opening
         right = min([150;t(end);zones(:,1)/60]);
         first = x(t<=right,:);
         c = candidate(first,true(height(first),1),0,0,right,true);
@@ -78,8 +88,7 @@ for g = groups'
     % Apply the same one-sided test from the final matched trigger.
     % Reversing both time and delay preserves the signed extra rate and
     % increment. An occupied terminal fit or a shortened end rules it out.
-    stop = clock.duration_sec;
-    if g(1)==numel(clock.start_sec) && g(2)==size(cuts,1) && clock.usable_sec(2)==stop
+    if terminal
         left = max([stop-150*60;x.time_sec(1);zones(:,2)]);
         last = flipud(x(x.time_sec>=left,:));
         last.time_sec = stop-last.time_sec;
@@ -99,6 +108,33 @@ if ~isempty(zones)
     [zones,order] = sortrows(zones,1);
     report = report(order,:);
 end
+end
+
+function yes = prefer_edge(x,c,anchor,direction)
+% Require the full one-sided test, including held-out blocks and a second
+% witness. Both original signals must favor it on identical observations.
+yes = false;
+if direction<0, x = flipud(x); end
+x.time_sec = direction*(x.time_sec-anchor);
+x.delay_sec = direction*x.delay_sec;
+edge = candidate(x,true(height(x),1),0,0,x.time_sec(end)/60,true);
+pairs = [c.pair c.witness];
+if isempty(edge) || ~all(ismember(pairs,[edge.pair edge.witness])), return, end
+knots = sort(direction*([c.start_sec c.end_sec]-anchor));
+for pair = pairs
+    use = x.pair==pair;
+    if ismember('peak_r',x.Properties.VariableNames)
+        s = sign(x.peak_r(use));
+        use(use) = s==sign(sum(s));
+    end
+    t = x.time_sec(use);
+    y = x.delay_sec(use);
+    base = [ones(size(t)) t];
+    hinge = [base min(1,t/edge.end_sec)];
+    interior = [base max(0,min(1,(t-knots(1))/diff(knots)))];
+    if norm(y-hinge*(hinge\y),1)>=norm(y-interior*(interior\y),1), return, end
+end
+yes = true;
 end
 
 function c = candidate(x,near,center,left,right,initial)

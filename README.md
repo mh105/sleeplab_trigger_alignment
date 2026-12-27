@@ -988,6 +988,13 @@ alone cannot establish a sustained ramp. The scan uses the same ECG
 polarity decision as the rapid detector for each trigger segment. With
 undecided polarity, ECG can neither support nor veto a sustained change.
 
+On shorter segments a single rate change at a recording edge can resemble
+an interior change in the opposite direction. If the scan reaches a true
+recording boundary, test that alternative before reserving the interior
+interval. Both original signals must pass the one-sided checks and each
+must have a smaller absolute error on the same observations. The ordinary
+boundary scan still has to confirm the change.
+
 For an interior change, the provisional search spans 10–90 minutes on a
 two-minute grid. Each signal needs five measurements on each flank and
 eight inside. Its change must reach at least 4 ms and at least four
