@@ -5,6 +5,7 @@ function [probes,issue] = verify_retained_drift(probes,windows,fit,confirmed)
 % Candidate times are segment-local. Evaluate the fit in recording time.
 issue = [];
 delivery = nargin>=4;
+if ~delivery, confirmed = []; end
 original = probes; % Hold out overlapping failures together, independent of loop order.
 for k = 1:numel(probes)
     p = probes{k};
@@ -38,13 +39,17 @@ for k = 1:numel(probes)
             matched = true(height(w),1);
         end
         bias = zeros(height(w),1);
-        if c.pair=="ECG", bias = expected_ecg_bias(fit,w); end
+        secondary = c.pair=="ECG" && isfield(fit,'secondary_ecg');
+        if c.pair=="ECG" && ~secondary, bias = expected_ecg_bias(fit,w); end
         [q,peak_only] = check_contrast(c,w,relative(use),r,matched,bias);
+        q.peak_only = peak_only;
+        q.position = false;
         q.gap = [];
         q.secondary = [];
         prior = [];
         if delivery && isfield(p.retention,'secondary'), prior = p.retention(j).secondary; end
-        if peak_only && (~delivery || ~isempty(prior))
+        used = delivery && isfield(p.retention,'position') && p.retention(j).position;
+        if peak_only && (~delivery || (~isempty(prior) && ~used))
             if delivery
                 [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r, ...
                     confirmed,matched,prior);
@@ -58,6 +63,20 @@ for k = 1:numel(probes)
             end
         elseif ~isempty(prior) && (q.status=="within tolerance" || q.status=="check gap")
             q.status = "Original disputed windows no longer confirmed";
+        end
+        % Try position only for an otherwise unresolved ECG peak. Never
+        % grant a new exception on delivery, or replace a lost witness.
+        if secondary && peak_only && q.status~="within tolerance" && (~delivery || used)
+            bias = expected_ecg_bias(fit,w);
+            [q.secondary,reason] = check_secondary_drift(original,k,c,windows,fit,w,r, ...
+                confirmed,matched,prior,bias);
+            if ~isempty(q.secondary)
+                q.position = true;
+                q.max_abs_sec = q.secondary.max_abs_sec;
+                q.status = "within tolerance";
+            elseif reason~=""
+                q.status = reason;
+            end
         end
         previous = [];
         if delivery, previous = p.retention(j).gap; end
@@ -84,7 +103,7 @@ for k = 1:numel(probes)
                 g.anchors_sec,nnz(g.windows.usable),height(g.windows), ...
                 nnz(g.windows.selected),g.max_spacing_sec)
         end
-        if ~isempty(q.secondary)
+        if ~isempty(q.secondary) && ~q.position
             a = q.secondary;
             fprintf(['    WARNING: %s exceeds the common clock residual limit. ' ...
                 'Withholding %.2f to %.2f min gives a %.2f ms peak against its own fit. ' ...

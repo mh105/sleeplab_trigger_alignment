@@ -34,6 +34,11 @@ if probe.status=="retained" && isfield(probe,'retention') && isfield(probe.reten
     for q = reshape(probe.retention,1,[])
         s = q.secondary;
         if isempty(s), continue, end
+        if isfield(q,'position') && q.position
+            heading(end+1,1) = sprintf(['WARNING   |   Secondary ECG peak   |   Raw %.2f ms' ...
+                '   |   After position validation %.2f ms'],1000*q.raw_max_abs_sec,1000*q.max_abs_sec);
+            continue
+        end
         heading(end+1,1) = sprintf(['WARNING   |   %s peak residual   |   Common clock %.2f ms' ...
             '   |   Held-out %s fit %.2f ms'],q.pair,1000*q.max_abs_sec,q.pair,1000*s.max_abs_sec);
         heading(end+1,1) = sprintf('Fit excludes %.2f to %.2f min   |   Common clock supported by %s', ...

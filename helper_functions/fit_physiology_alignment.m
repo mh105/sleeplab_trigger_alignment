@@ -1,4 +1,4 @@
-function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec, zones, restarts)
+function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usable_sec, zones, restarts, position)
 %FIT_PHYSIOLOGY_ALIGNMENT Fit one shared drift on elapsed EDF time.
 % Pass [] as segment_i for recording-wide fitting. A segment number labels
 % standalone fits in diagnostics. Regional consistency is tested separately.
@@ -9,6 +9,7 @@ function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usa
 % permit a new intercept. Refit both drift and intercepts in every fold
 % except when recalibrating ECG with previously verified steps held fixed.
 % Pair models describe the common baseline after removing validated ramps.
+% Optional POSITION labels can only explain a secondary ECG disagreement.
 % Fit each pair separately. Different channel biases must never become a
 % slope just because the available channels change during the night.
 % Rows of pair_models_sec correspond to pair_names. Its columns are delay
@@ -69,6 +70,7 @@ assert(isnumeric(zones) && size(zones,2)==3 && all(isfinite(zones),'all') && ...
 % Keep only the original windows in the ten bins. A dense patch of QRS
 % detections must not change the weight of a minute in the baseline fit.
 increments = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',zones);
+original = windows;
 windows.delay_sec = windows.delay_sec - physiology_delay(increments,windows.time_sec);
 knots = unique([usable_sec(:);zones(:,1);zones(:,2)]);
 limits.cuts = zeros(1,0);
@@ -125,6 +127,10 @@ for p = 1:numel(pairs)
         changes = [];
         if pairs(p)=="ECG" && ismember('ecg_fold_change',subset.Properties.VariableNames)
             changes = subset.ecg_fold_change;
+        elseif pairs(p)=="ECG" && ismember('ecg_validation_change',subset.Properties.VariableNames)
+            % A secondary ECG diagnostic must estimate restart shifts
+            % independently to detect disagreement with the scalp clock.
+            changes = subset.ecg_validation_change;
         end
         [model(p,:),cv95(p),bin_medians(:,p),local_errors(p,:),errors] = ...
             validate_fit(t,y,bin,limits,label,pairs(p),changes);
@@ -186,7 +192,8 @@ if ~isempty(restarts)
     fprintf('  %s worst held-out local third p95 %.2f ms across %d EDF intervals.\n', ...
         timing.reference,1000*max(local_errors(primary,:)),height(restarts)+1)
 end
-timing = review_physiology_fit(windows,timing);
+if nargin<7, position = []; end
+timing = review_physiology_fit(original,timing,position);
 % A whole-segment holdout provides an independent diagnostic where the
 % remaining reference windows can still support a recording-wide fit.
 timing.bin_holdout_sec = bin_medians(:,primary);

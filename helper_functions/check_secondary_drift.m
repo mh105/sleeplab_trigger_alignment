@@ -1,12 +1,13 @@
-function [check,reason] = check_secondary_drift(probes,k,c,windows,fit,w,residual,confirmed,matched,prior)
+function [check,reason] = check_secondary_drift(probes,k,c,windows,fit,w,residual,confirmed,matched,prior,position_bias)
 %CHECK_SECONDARY_DRIFT Test a secondary-only peak against withheld timing.
 % This is a diagnostic prediction. The original sampling clock stays fixed.
 check = [];
 reason = "";
-delivery = nargin>=8;
+delivery = nargin>=8 && ~isempty(confirmed);
+position = nargin>=11;
 p = probes{k};
 if ~isfield(fit,'trigger_mode') || fit.trigger_mode~="continuous" || ...
-        c.pair==fit.reference || ~ismember(c.pair,fit.support) || numel(fit.support)<3 || ...
+        c.pair==fit.reference || (~position && (~ismember(c.pair,fit.support) || numel(fit.support)<3)) || ...
         ~isfield(p,'regular_width_sec') || ~isfield(p,'windows10') || ~isfield(p,'windows20')
     return
 end
@@ -40,6 +41,11 @@ if delivery
     end
     interval = prior.interval_sec;
     expected = prior.expected_sec;
+elseif position
+    % These predictions already excluded every ECG proposal and its
+    % filter margin, as well as the test episode and recording tenth.
+    interval = span;
+    expected = position_bias;
 else
     interval = disputed_interval(probes,c,windows,fit,span,limits);
     guard = p.regular_width_sec/2+3;
@@ -102,6 +108,15 @@ for pair = others(ismember(others,reliable) & others~=c.pair)
             c.center_sec,span,peaks,direction,widths(g),g==1);
         if g==1 && covered(g), regular_sign = polarity(1); end
         covered(g) = covered(g) && nnz(use)>=0.8*count && polarity(1)==regular_sign;
+        if position && g==1 && pair==fit.reference
+            % Both peaks must agree with each other at each disputed
+            % center, even if both fall just inside the clock tolerance.
+            [found,i] = ismember(peaks,t);
+            if ~all(found) || any(abs(residual(disputed,end)-expected(disputed)-r(i))>.015)
+                reason = "Missing or contradictory scalp timing at a disputed ECG peak";
+                return
+            end
+        end
         if conflict
             reason = "Contradictory local timing from "+pair;
             return
@@ -120,7 +135,9 @@ for pair = others(ismember(others,reliable) & others~=c.pair)
         fine_width(end+1) = widths(1+find(covered(2:3),1)); %#ok<AGROW>
     end
 end
-if ~ismember(fit.reference,witnesses) || numel(witnesses)<2 || ...
+% A repeated position supplies a separate prediction of ECG bias.
+% The original full scalp reference must still agree on both time scales.
+if ~ismember(fit.reference,witnesses) || (~position && numel(witnesses)<2) || ...
         (delivery && ~isequal(witnesses,prior.witnesses))
     reason = "Insufficient local support for the primary clock";
     return

@@ -10,12 +10,22 @@ ecg = find(pair=="ECG");
 n = numel(pair);
 duration = diff(fit.usable_sec);
 model = fit.pair_models_sec;
+position = isfield(fit,'secondary_ecg') && fit.secondary_ecg.global_check;
+if position
+    % Only the failed ECG comparison uses the held-out predictions.
+    % Keep all other models, support requirements and raw delays intact.
+    q = fit.secondary_ecg;
+    if ~isempty(q.model_sec), model(ecg,:) = q.model_sec; end
+    use = w.pair=="ECG" & w.status=="accepted";
+    w.delay_sec(use) = w.delay_sec(use)-expected_ecg_bias(fit,w(use,:));
+end
 knots = physiology_knots(fit,fit.usable_sec);
 cuts = zeros(1,0);
 if isfield(fit,'restarts') && ~isempty(fit.restarts)
     cuts = fit.restarts.gap_end_sec';
     knots = unique([knots(:);fit.restarts.gap_start_sec;cuts(:)]);
     model = [model fit.pair_restart_shifts_sec];
+    if position && ~isempty(q.shifts_sec), model(ecg,3:end) = q.shifts_sec; end
 end
 % Every model includes the same ramps. Only baseline and steps differ.
 profiles = model*[ones(numel(knots),1) (knots(:)-fit.usable_sec(1))/duration ...
@@ -101,7 +111,7 @@ if ~agree(model,profiles,eligible)
     % A modest ECG projection bias can be set aside only when simultaneous
     % EOG observations consistently favor Mastoid. No exception for restart
     % shifts, divergent slopes, large offsets or opposite EOG evidence.
-    if eligible(ecg) && fit.reference=="Mastoid" && any(witness) && ...
+    if ~position && eligible(ecg) && fit.reference=="Mastoid" && any(witness) && ...
             isempty(cuts) && ~agree(model,profiles,[ref ecg]) && agree(model,profiles,scalp) && ...
             all(range(profiles(eligible,:),1)<=0.025) && range(model(eligible,2))<=0.015 && ...
             ~any(role=="conflict") && ~any(favors_ecg>=0.50)
@@ -113,6 +123,13 @@ if ~agree(model,profiles,eligible)
     end
 end
 role(disagrees & role=="agreeing fit") = "conflict";
+if position
+    if ismember(role(ecg),["agreeing fit","partial support"])
+        role(ecg) = "position bias"; % never count the scalp-derived prediction as another vote
+    else
+        role(ecg) = "conflict";
+    end
+end
 if isempty(issue) && any(role=="conflict")
     issue = MException('fit_physiology_alignment:ConflictingEstimates', ...
         '%s consistently disagrees with %s in shared windows.',strjoin(pair(role=="conflict"),', '),fit.reference);

@@ -96,6 +96,10 @@ elseif position
         end
     end
 end
+if isfield(timing,'secondary_ecg')
+    [delivery.secondary_ecg,issue] = verify_secondary(timing,before,confirmed);
+    if isempty(failure), failure = issue; end
+end
 if isfield(timing,'corroboration')
     comparisons = confirmed;
     if position && isfield(timing.ecg_position,'refit') && timing.ecg_position.refit
@@ -127,7 +131,9 @@ if isfield(timing,'corroboration')
         if ~isempty(err)
             report.reproduction_p95_ms(i) = 1000*err(ceil(0.95*numel(err)));
         end
-        if ~isempty(failure) || ~ismember(original.role(i),["agreeing fit","ECG bias"])
+        full = ismember(original.role(i),["agreeing fit","ECG bias"]) || ...
+            (original.role(i)=="position bias" && timing.pair_status(i)=="eligible");
+        if ~isempty(failure) || ~full
             continue
         end
         times = (before.time_sec(ok)-usable_sec(1))/usable_duration;
@@ -151,4 +157,45 @@ end
 if ~isempty(failure) && nargout < 3
     throw(failure)
 end
+end
+
+function [score,issue] = verify_secondary(timing,before,confirmed)
+% Validate the original ECG observations and shared centers again. The
+% delivered samples may neither train a prediction nor choose a new code.
+score = timing.secondary_ecg.windows;
+issue = [];
+rows = before.pair=="ECG" & before.status=="accepted";
+ecg = confirmed(rows,:);
+[bias,code] = expected_ecg_bias(timing,ecg);
+assert(isequal(score.time_sec,ecg.time_sec) && isequal(score.segment,ecg.segment), ...
+    'verify_physiology_alignment:WindowMismatch','Secondary ECG prediction grid changed.')
+score.interior = ecg.status~="edge";
+score.confirmed = ecg.status=="accepted" & isfinite(ecg.delay_sec);
+score.delivered_sec = ecg.delay_sec;
+score.delivered_error_sec = ecg.delay_sec-bias;
+score.reproduction_sec = ecg.delay_sec-score.residual_sec;
+base = confirmed(confirmed.pair==timing.reference & confirmed.status=="accepted",:);
+[found,idx] = ismember([ecg.segment ecg.time_sec],[base.segment base.time_sec],'rows');
+score.paired_error_sec = nan(height(ecg),1);
+shared = found & score.confirmed & isfinite(score.difference_sec);
+score.paired_error_sec(shared) = score.delivered_error_sec(shared)-base.delay_sec(idx(shared));
+group = findgroups(score.segment,score.era,code);
+for k = [0;unique(group(isfinite(group)))]'
+    use = score.interior & (k==0 | group==k);
+    ok = use & score.confirmed;
+    paired = use & isfinite(score.difference_sec);
+    if ~any(ok) || nnz(ok)<.8*nnz(use) || nnz(ok & shared)<.8*nnz(paired) || ...
+            (k==0 && nnz(ok)<10) || ...
+            exceeds(score.delivered_error_sec(ok)) || exceeds(score.reproduction_sec(ok)) || ...
+            exceeds(score.paired_error_sec(use & shared))
+        issue = MException('verify_physiology_alignment:ECGPosition', ...
+            'Secondary ECG lost coverage or failed a frozen 15 ms position check after resampling.');
+        return
+    end
+end
+end
+
+function yes = exceeds(x)
+x = sort(abs(x));
+yes = isempty(x) || any(~isfinite(x)) || x(ceil(.95*numel(x)))>.015;
 end

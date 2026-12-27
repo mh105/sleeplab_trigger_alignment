@@ -1,8 +1,29 @@
-function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode,terminal)
+function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode,terminal,position)
 %FIT_RECORDING_DRIFT Reconcile measured changes with one ordinary EDF drift.
 % Each probe belongs to one segment. Boundaries are local to that segment.
 % The recording fit uses only the original, evenly spaced measurements.
 % Request ISSUE to save the failed retention diagnostics before stopping.
+% Optional native position labels are for secondary validation only.
+clock.position = [];
+if nargin>=6 && trigger_mode=="continuous" && ~isempty(position)
+    clock.position = position;
+    if isfield(clock,'restarts'), clock.position.restarts = clock.restarts; end
+    % Do not learn the expected ECG bias from any disputed neighborhood,
+    % including overlapping proposals that cross an episode or bin edge.
+    omit = false(height(windows),1);
+    for k = 1:numel(probes)
+        p = probes{k};
+        if p.status~="review", continue, end
+        group = p.candidate;
+        if isfield(p,'contrasts'), group = p.contrasts; end
+        for j = find(group.pair=="ECG")'
+            s = group.segment(j);
+            width = position.widths(min(s,numel(position.widths)));
+            omit = omit | (windows.segment==s & abs(windows.local_sec-group.center_sec(j))<=480+width+6);
+        end
+    end
+    clock.position.omit = omit;
+end
 zones = zeros(0,3);
 restart_checks = table();
 selected = [];
@@ -88,7 +109,16 @@ if nargin>=5 && ~isempty(terminal)
 end
 % Test unresolved small contrasts against the final common clock, including
 % any supported changes elsewhere. Delivery is checked again in Step 6.
-[probes,issue] = verify_retained_drift(probes,windows,fit);
+original = probes;
+[probes,issue] = verify_retained_drift(original,windows,fit);
+if ~isempty(issue) && ~isempty(clock.position) && fit.reference~="ECG" && ...
+        ~isfield(fit,'secondary_ecg') && any(cellfun(@failed_ecg_peak,probes))
+    q = validate_secondary_ecg(windows,fit,clock.position,false);
+    if ~isempty(q)
+        fit.secondary_ecg = q;
+        [probes,issue] = verify_retained_drift(original,windows,fit);
+    end
+end
 if isempty(issue) && isfield(fit,'restarts')
     [restart_checks,issue] = verify_edf_restarts(windows,fit);
     fit.restart_checks = restart_checks;
@@ -100,12 +130,17 @@ if ~isempty(issue)
 end
 end
 
+function yes = failed_ecg_peak(p)
+yes = p.status=="review" && isfield(p,'retention') && ...
+    any(arrayfun(@(q) q.pair=="ECG" && q.peak_only && q.status~="within tolerance",p.retention));
+end
+
 function fit = fit_clock(windows,clock,zones)
 % Do not introduce a free offset for an immaterial change. Refit the
 % restricted model and recheck all boundaries, including zero shifts.
 r = table();
 if isfield(clock,'restarts'), r = clock.restarts; end
-fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r);
+fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r,clock.position);
 if isempty(r), return, end
 active = true(height(r),1);
 while any(active)
@@ -113,7 +148,7 @@ while any(active)
     if ~any(small), break, end
     idx = find(active);
     active(idx(small)) = false;
-    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r(active,:));
+    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r(active,:),clock.position);
 end
 r.shift_sec = zeros(height(r),1);
 shifts = zeros(numel(fit.pair_names),height(r));
@@ -125,7 +160,8 @@ fit.restarts = r;
 fit.pair_restart_shifts_sec = shifts;
 if any(~active)
     % Clinical eras still delimit partial support even for zero-sized steps.
-    fit = review_physiology_fit(windows,fit);
+    if isfield(fit,'secondary_ecg'), fit = rmfield(fit,'secondary_ecg'); end
+    fit = review_physiology_fit(windows,fit,clock.position);
 end
 end
 

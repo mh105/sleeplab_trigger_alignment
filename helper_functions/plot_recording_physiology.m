@@ -236,7 +236,7 @@ if any(unknown)
 end
 role = "Diagnostic only";
 predicted = isfinite(w.expected_sec);
-if info.active && any(predicted)
+if (info.active || isfield(timing,'secondary_ecg')) && any(predicted)
     % Individual markers prevent a line from bridging unsupported periods.
     plot(ax,w.time_sec(predicted)/unit,1000*w.expected_sec(predicted),'+', ...
         'Color',ink,'MarkerSize',4,'DisplayName','Expected ECG bias')

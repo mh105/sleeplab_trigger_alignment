@@ -467,10 +467,18 @@ while ~isempty(candidates) && isempty(failure)
     end
 end
 original_probes = probes;
+% Read native positions on the original grid. Only a failed secondary
+% ECG check can use these labels during ordinary clock selection.
+position = [];
+if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
+    [codes,episodes] = ecg_position_windows(pooled,matched_segments,edf_input, ...
+        header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
+    position = struct('codes',codes,'episodes',episodes,'widths',range_report.physiology_window_sec);
+end
 try
     if isempty(failure)
         [recording_fit,probes,failure,restart_checks] = ...
-            fit_recording_drift(pooled,clock,probes,trigger_mode,terminal);
+            fit_recording_drift(pooled,clock,probes,trigger_mode,terminal,position);
         if isempty(failure) && ~isempty(wide)
             r = recording_fit.restarts;
             recording_fit.restarts.total_shift_sec = r.coarse_sec+r.shift_sec;
@@ -519,10 +527,16 @@ if ~isempty(recording_fit)
 end
 
 % Assign positions to complete windows before any waveform pooling.
-if ~isempty(recording_fit) && any(pooled.pair=="ECG" & pooled.status=="accepted")
-    [codes,episodes] = ecg_position_windows(pooled,matched_segments,edf_input, ...
-        header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
+if ~isempty(recording_fit) && ~isempty(position)
     info = ecg_position_report(pooled,recording_fit,codes,episodes,range_report.physiology_window_sec);
+    if isfield(recording_fit,'secondary_ecg')
+        secondary = recording_fit.secondary_ecg;
+        info.windows.expected_sec = secondary.windows.expected_sec;
+        fprintf(['  WARNING: Secondary ECG validation used held-out position predictions. ' ...
+            'Raw and scored ECG p95 %.2f and %.2f ms. %s clock unchanged.\n'], ...
+            1000*secondary.raw_p95_sec,1000*secondary.scored_p95_sec,recording_fit.reference)
+        writetable(secondary.windows,[recording_base '_secondary_ecg.csv'])
+    end
     if ~isempty(info.summary)
         % A rapid ECG fit has one intercept. Use a frozen bias for that
         % intercept only if the entire probe has a single native position.
@@ -913,6 +927,9 @@ end
 after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usable_intervals);
 [delivery,confirmed,failure] = verify_physiology_alignment(pooled,after,recording_fit, ...
     clock.duration_sec,[],clock.usable_sec);
+if isfield(delivery,'secondary_ecg')
+    writetable(delivery.secondary_ecg,[recording_base '_delivered_secondary_ecg.csv'])
+end
 if isfield(recording_fit,'ecg_position') && recording_fit.ecg_position.active
     score = confirmed(confirmed.pair=="ECG" & confirmed.status=="accepted", ...
         {'segment','time_sec','pair','delay_sec'});

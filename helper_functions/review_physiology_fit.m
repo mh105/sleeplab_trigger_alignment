@@ -1,7 +1,16 @@
-function timing = review_physiology_fit(windows,timing)
+function timing = review_physiology_fit(windows,timing,position)
 %REVIEW_PHYSIOLOGY_FIT Classify comparisons and mark single-method holds.
 % Run again if a constrained refit restores zero-shift outage boundaries.
 [report,issue] = corroborate_physiology(windows,timing);
+if ~isempty(issue) && nargin>=3 && ~isempty(position) && timing.reference~="ECG" && ...
+        ~any(report.favors_ecg>=.5)
+    q = validate_secondary_ecg(windows,timing,position,true);
+    if ~isempty(q)
+        q.original = report;
+        timing.secondary_ecg = q;
+        [report,issue] = corroborate_physiology(windows,timing);
+    end
+end
 if ~isempty(issue)
     disp(report,false)
     throw(issue)

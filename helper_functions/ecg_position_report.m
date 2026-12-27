@@ -30,6 +30,7 @@ w.train_count = zeros(height(w),1);
 % windows), the test tenth and overlapping filter padding. Position is
 % observed separately from the ECG. A single prolonged stay cannot train itself.
 valid = isfinite(w.code) & isfinite(w.episode);
+if isscalar(widths), widths = repmat(widths,max([1;w.segment]),1); end
 for id = unique(w.episode(valid))'
     episode = w.episode==id;
     s = w.segment(find(episode,1));

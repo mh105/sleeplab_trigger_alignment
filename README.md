@@ -39,6 +39,8 @@ repeatable ECG bias by body position. The pipeline subtracts verified
 biases from ECG observations and refits the common offset and drift.
 Otherwise it tests a constant offset adjustment. A turn never introduces
 a jump in the resampling clock.
+When a scalp comparison supplies the clock, repeatable position bias can
+explain a failed secondary ECG check while the scalp clock stays fixed.
 A simultaneous clinical EDF flatline can qualify for a verified offset
 change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
@@ -1215,7 +1217,7 @@ search range or prediction checks cannot be recycled as partial support.
   median differences in the first and last thirds of shared observations.
   Only the reference determines the initial fit. A persistent disagreement
   exceeding 15 ms in the same direction in at least 80% of distributed
-  observations stops alignment.
+  observations stops alignment unless the ECG bias checks below resolve it.
 - If **ECG is the only qualifying full fit**, sparse accepted windows
   alone cannot clear the hold. Step 4 requires pooled confirmation from
   another comparison at any offset. If it is missing, the error remains
@@ -1223,8 +1225,8 @@ search range or prediction checks cannot be recycled as partial support.
   EOG fit without ordinary or pooled support also stops for review.
   The plots, comparison table and model remain available for inspection.
 - An ECG waveform can have a reproducible timing bias. When Mastoid
-  and ECG disagree, only a corroborating EOG comparison can resolve
-  the conflict in favor of Mastoid. Require simultaneous measurements
+  and ECG disagree, first check whether EOG independently supports
+  Mastoid. Require simultaneous measurements
   of all three methods in at least ten windows, with the same half-span
   and three-bin requirements. EOG must be within 7.5 ms of Mastoid in
   median absolute difference and at least 5 ms closer to Mastoid than to
@@ -1237,6 +1239,10 @@ search range or prediction checks cannot be recycled as partial support.
   marks ECG separately and excludes it from the supporting fits.
   This designation describes relative timing and cannot identify which
   hardware or waveform property caused the discrepancy.
+- With continuous triggers, a remaining ECG disagreement can invoke
+  [secondary ECG validation](#validate-ecg-by-position). A comparison
+  labeled `position bias` supplies no vote for the scalp clock. It stays
+  excluded from pooled corroboration as well.
 
 #### Pool weak waveforms for corroboration
 
@@ -1392,6 +1398,41 @@ valid. The report keeps ECG minus scalp differences at identical centers
 so the common clock cancels. The recording figure shows the observations
 by position and any frozen predictions separately.
 
+**Secondary ECG with a scalp clock.** In continuous mode the pipeline
+tries the ordinary checks first. If estimates conflict, or a proposed
+drift change fails only the ECG peak check, it can
+[predict the ECG bias](helper_functions/validate_secondary_ecg.m) from
+simultaneous ECG minus reference delays. The clock cancels from this
+difference. The offset, drift, rate changes, restart steps and sampled
+output stay fixed. Leading mode retains its full verification requirements.
+
+1. Use accepted measurements in the same trigger segment, clinical
+   interval and position. Exclude the test episode, adjacent filter
+   margins, the whole test tenth and disputed ECG neighborhoods. Require
+   at least five training comparisons per prediction and at least two
+   episodes with five paired predictions each per supported position.
+2. Require predictions for 80% of accepted ECG windows. In each supported
+   interval, at least two repeated positions must together improve the
+   median absolute prediction error by at least 1 ms over a constant
+   balanced across positions. Allow at most 25 ms of bias and 5 ms
+   deviation from the corresponding position median. The ECG absolute
+   error p95 must improve and stay within 15 ms overall and within each
+   supported position. Unknown positions keep their raw errors.
+3. Recheck a failed recording-wide comparison with the predicted bias
+   removed from ECG alone. A full ECG model must still agree under
+   block deletion. Only the diagnostic ECG model is fitted again.
+   Contradictory scalp timing, unstable polarity and conflicting restart
+   shifts still require review. A previously agreeing raw ECG can retain
+   its role when only a local peak needed validation.
+4. For a disputed local peak the original contrast, flanks and gaps
+   must pass unchanged. Require simultaneous agreement at each disputed
+   center and local confirmation of the scalp reference on both the
+   regular grid and a 10 or 20 s grid. Other reliable comparisons can
+   veto the exception. Resampling must preserve these witnesses and
+   original peaks. Repeat the 80% coverage and 15 ms checks on delivered
+   ECG and paired observations with the same frozen predictions. A new
+   delivery failure cannot initiate this fallback.
+
 **Drift sensitivity.** Compare bin medians within the same position,
 trigger segment and clinical interval after removing any verified ramps
 and restart increments. Each median needs at least three observations.
@@ -1532,6 +1573,7 @@ recording-wide results.
 | `_ecg_calibration.csv` | For constant calibration, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |
+| `_secondary_ecg.csv`, `_delivered_secondary_ecg.csv` | Secondary ECG fallback only. Raw ECG residuals, paired differences, held-out predictions, scored errors and delivery checks |
 | `_ecg_sensitivity.csv` | Opposite-half scalp prediction errors for materially different drift estimates, when testable |
 | `_delivered_ecg_position.csv` | When active, raw ECG delays, expected biases and scored errors on the confirmed delivery grid |
 | `.mat` | Recording-wide fit and pair decisions, clock, usable limits, regional diagnostics, delivery evidence and timing failure if present |
