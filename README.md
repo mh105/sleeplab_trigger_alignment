@@ -39,8 +39,9 @@ repeatable ECG bias by body position. The pipeline subtracts verified
 biases from ECG observations and refits the common offset and drift.
 Otherwise it tests a constant offset adjustment. A turn never introduces
 a jump in the resampling clock.
-When a scalp comparison supplies the clock, a reproducible constant or
-position-dependent ECG bias can explain a failed secondary ECG check.
+When a scalp comparison supplies the clock, the pipeline assesses ECG
+bias even when the raw comparison passes. It reports raw and corrected
+errors for reproducible predictions and preserves a passing ECG vote.
 The scalp clock stays fixed.
 A simultaneous clinical EDF flatline can qualify for a verified offset
 change even if no trigger is lost.
@@ -1472,14 +1473,30 @@ valid. The report keeps ECG minus scalp differences at identical centers
 so the common clock cancels. The recording figure shows the observations
 by position and any frozen predictions separately.
 
-**Secondary ECG with a scalp clock.** In continuous mode the pipeline
-tries the ordinary checks first. If estimates conflict, a proposed
-drift change fails only the ECG peak check, or an accepted change fails
-a [local ECG delay check](#local-ecg-validation), it can
-[predict the ECG bias](helper_functions/validate_secondary_ecg.m) from
-simultaneous ECG minus reference delays. The clock cancels from this
-difference. The offset, drift, rate changes, restart steps and sampled
-output stay fixed. Leading mode retains its full verification requirements.
+**Secondary ECG with a scalp clock.** The pipeline first checks the raw
+measurements. It then [estimates ECG bias](helper_functions/validate_secondary_ecg.m)
+from simultaneous ECG minus reference delays. The common clock cancels
+from this difference. The offset, drift, rate changes, restart steps
+and sampled output stay fixed.
+
+- **Diagnostic only.** If the raw checks pass, both continuous and leading
+  modes still test for a reproducible bias on the final fit. A successful
+  comparison is stored in `recording_fit.ecg_diagnostic`. The original
+  corroboration roles, review decision and delivery requirements stay in
+  force. Insufficient evidence leaves the residuals raw. A failure to
+  reproduce the diagnostic estimate cannot by itself reject an alignment.
+- **Used for validation.** In continuous mode, the existing fallback
+  can resolve a conflict between estimates, an isolated ECG peak failure
+  for a proposed change or a [local ECG delay failure](#local-ecg-validation)
+  for an accepted change. These predictions stay in
+  `recording_fit.secondary_ecg` and must pass the delivery checks below.
+  Leading mode always requires the original evidence.
+
+Both paths [compare raw and corrected errors](helper_functions/ecg_bias_summary.m)
+on the same observations. After resampling, the comparison uses confirmed
+interior windows and the original predictions. A window without a
+prediction keeps its full raw error in both columns. The model comparisons
+refer to the original fit only. No new model is learned from delivered data.
 
 1. Use accepted measurements in the same trigger segment, clinical
    interval and position. Exclude the test episode, adjacent filter
@@ -1494,7 +1511,7 @@ output stay fixed. Leading mode retains its full verification requirements.
    error p95 must improve and stay within 15 ms overall and within each
    supported position. Unknown positions keep their raw errors.
 3. If the position model lacks coverage or improvement for a recording-wide
-   conflict, [test blocks of concurrent ECG and scalp evidence](helper_functions/secondary_ecg_blocks.m).
+   comparison, [test blocks of concurrent ECG and scalp evidence](helper_functions/secondary_ecg_blocks.m).
    The raw ECG fit must be eligible, within 25 ms of the reference and
    within 15 ms of its accumulated drift. Keep trigger segments and clinical
    intervals separate, even for a zero restart step. Use paired medians
@@ -1686,6 +1703,8 @@ recording-wide results.
 | `_ecg_calibration.csv` | For constant calibration, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |
+| `_ecg_bias_summary.csv` | Scalp reference only. Method, use in validation, coverage, raw and scored absolute p95 residuals and median absolute paired differences in ms before and after resampling. The original row includes maximum model and accumulated drift differences when available |
+| `_ecg_diagnostic.csv`, `_delivered_ecg_diagnostic.csv`, `_ecg_diagnostic_blocks.csv` | Diagnostic only. Original and delivered ECG residuals, fixed predictions and scored errors in seconds, plus training blocks when used |
 | `_secondary_ecg.csv`, `_delivered_secondary_ecg.csv` | Secondary ECG fallback only. Raw ECG residuals, paired differences, held-out predictions, scored errors and delivery checks |
 | `_secondary_ecg_blocks.csv` | Block fallback only. Paired or pooled ECG minus scalp delays by segment, clinical interval, position episode and recording tenth |
 | `_ecg_sensitivity.csv` | Opposite-half scalp prediction errors for materially different drift estimates, when testable |
@@ -1799,7 +1818,10 @@ Review the following files in `clinical` for each segment.
   `step4_5_recording_physiology.png` shows the whole night, residuals
   before and after resampling, the ten bins, trigger gaps, projected
   timing and any shortened check interval. Amber segments have no accepted
-  reference windows before resampling.
+  reference windows before resampling. With supported secondary ECG
+  predictions, a separate panel shows the raw and corrected residuals,
+  identifies whether predictions were used for validation, and marks
+  windows without a prediction with gray crosses.
 
 The fit measures relative timing. Hardware attribution requires additional evidence.
 

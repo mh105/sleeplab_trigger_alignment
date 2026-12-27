@@ -25,17 +25,11 @@ if position
     use = w.pair=="ECG" & w.status=="accepted";
     w.delay_sec(use) = w.delay_sec(use)-expected_ecg_bias(fit,w(use,:));
 end
-knots = physiology_knots(fit,fit.usable_sec);
-cuts = zeros(1,0);
 if isfield(fit,'restarts') && ~isempty(fit.restarts)
-    cuts = fit.restarts.gap_end_sec';
-    knots = unique([knots(:);fit.restarts.gap_start_sec;cuts(:)]);
     model = [model fit.pair_restart_shifts_sec];
     if position && ~isempty(q.shifts_sec), model(ecg,3:end) = q.shifts_sec; end
 end
-% Every model includes the same ramps. Only baseline and steps differ.
-profiles = model*[ones(numel(knots),1) (knots(:)-fit.usable_sec(1))/duration ...
-    double(knots(:)>=cuts)]';
+[profiles,cuts] = physiology_model_profiles(fit,model);
 eligible = isfinite(model(:,1));
 max_difference_ms = 1000*max(abs(profiles-profiles(ref,:)),[],2);
 drift_difference_ms = 1000*(model(:,2)-model(ref,2));

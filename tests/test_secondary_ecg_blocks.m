@@ -34,6 +34,20 @@ verifyError(testCase,@()fit_recording_drift(w,c,{},"continuous",[],p), ...
     'fit_physiology_alignment:ConflictingEstimates')
 end
 
+function testPassingSparsePairsRemainIndependent(testCase)
+[w,c,p,m] = fixture(6);
+w.delay_sec(w.pair=="ECG") = w.delay_sec(w.pair=="ECG")-.012;
+raw = fit_recording_drift(w,c,{},"continuous");
+p.collect = @(~) m;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyEqual(testCase,f.ecg_diagnostic.method,"pooled with fragments constant")
+verifyEqual(testCase,rmfield(f,'ecg_diagnostic'),raw)
+% Errors from the optional waveform read cannot reopen the clock search.
+p.collect = @(~) error('fit_physiology_alignment:PoorPrediction','Missing optional samples.');
+verifyWarning(testCase,@()fit_recording_drift(w,c,{},"continuous",[],p), ...
+    'fit_recording_drift:ECGDiagnosticUnavailable')
+end
+
 function testShortFragmentsValidateOnlyAFrozenConstant(testCase)
 [w,c,p,m] = fixture(6);
 % A brief position has ECG but no direct or pooled Mastoid. It still

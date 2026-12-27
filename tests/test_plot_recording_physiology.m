@@ -95,6 +95,60 @@ verifyEqual(testCase,delivered.YData,[10 5 9],'AbsTol',1e-10)
 xlim(ax,[.25 1.5])
 delay = findall(h,'Tag','recording_delay');
 verifyEqual(testCase,delay.XLim,[.25 1.5])
+verifyEmpty(testCase,findall(h,'Tag','recording_ecg_comparison'))
+end
+
+function testScalpReferenceShowsRawAndDiagnosticScores(testCase)
+[w,fit,segments] = example_data();
+fit.reference = "Mastoid";
+fit.ecg_position = position_data();
+fit.ecg_position.active = false;
+fit.ecg_position.windows.residual_sec = [.009;-.002;.010];
+fit.ecg_diagnostic.windows = fit.ecg_position.windows;
+w.delay_sec([1 4]) = w.delay_sec([1 4])+.008;
+h = plot_recording_physiology(w,fit,segments,[],[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Tag','recording_ecg_comparison');
+verifyTrue(testCase,contains(string(ax.Title.String),'Diagnostic only'))
+verifyTrue(testCase,contains(string(ax.Title.String),'2/3 windows'))
+verifyTrue(testCase,contains(string(ax.Title.String),'10.00 to 2.00 ms'))
+raw = findall(ax,'DisplayName','Raw ECG');
+verifyEqual(testCase,raw.YData,[9 10],'AbsTol',1e-10)
+corrected = findall(ax,'DisplayName','Bias-corrected ECG');
+verifyEqual(testCase,corrected.XData,[.25 1.75])
+verifyEqual(testCase,corrected.YData,[-1 1],'AbsTol',1e-10)
+verifyEqual(testCase,corrected.LineStyle,'none')
+unsupported = findall(ax,'DisplayName','Raw only (no prediction)');
+verifyEqual(testCase,unsupported.YData,-2,'AbsTol',1e-10)
+original = findall(findall(h,'Tag','recording_residual'),'DisplayName','ECG II');
+verifyEqual(testCase,original.YData,[9 -2 10],'AbsTol',1e-10)
+end
+
+function testScalpValidationUsesConfirmedECGAndFrozenBias(testCase)
+[w,fit,segments] = example_data();
+fit.reference = "EOG_M2";
+fit.ecg_position = position_data();
+fit.ecg_position.active = false;
+fit.secondary_ecg.windows = fit.ecg_position.windows;
+% Shuffle delivery rows and include unrelated observations at the same time.
+after = w([4 3 1 4 4],:);
+after.status(1) = "unconfirmed";
+after.segment(4) = 1;
+after.pair(5) = "EOG_M2";
+after.delay_sec = [.011;.004;.012;.015;.020];
+h = plot_recording_physiology(w,fit,segments,after,[]);
+testCase.addTeardown(@delete,h)
+ax = findall(h,'Tag','recording_ecg_comparison');
+verifyTrue(testCase,contains(string(ax.Title.String),'after resampling'))
+verifyTrue(testCase,contains(string(ax.Title.String),'Used for validation'))
+verifyTrue(testCase,contains(string(ax.Title.String),'1/2 windows'))
+verifyTrue(testCase,contains(string(ax.Title.String),'12.00 to 4.00 ms'))
+corrected = findall(ax,'DisplayName','Bias-corrected ECG');
+verifyEqual(testCase,corrected.XData,.25)
+verifyEqual(testCase,corrected.YData,2,'AbsTol',1e-10)
+unsupported = findall(ax,'DisplayName','Raw only (no prediction)');
+verifyEqual(testCase,unsupported.XData,1.5)
+verifyEqual(testCase,unsupported.YData,4,'AbsTol',1e-10)
 end
 
 function testPositionDiagnosticWithoutCalibration(testCase)

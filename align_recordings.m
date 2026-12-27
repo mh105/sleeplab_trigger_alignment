@@ -351,7 +351,7 @@ if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
     position = struct('codes',codes,'episodes',episodes,'widths',range_report.physiology_window_sec);
     position.locate = @(p,last) ecg_drift_positions(p,last,clock,matched_segments,edf_input, ...
         header_all,signalHeader_all,signalCell_all);
-    % Only an unresolved secondary ECG conflict needs this waveform pass.
+    % Only sparse paired evidence needs this additional waveform pass.
     % The callback is temporary. Neither the fit nor the saved clock owns it.
     position.fs = edf_Fs;
     position.collect = @(fit) collect_moments(fit.reference, ...
@@ -415,16 +415,23 @@ end
 % Assign positions to complete windows before any waveform pooling.
 if ~isempty(recording_fit) && ~isempty(position)
     info = ecg_position_report(pooled,recording_fit,codes,episodes,range_report.physiology_window_sec);
-    if isfield(recording_fit,'secondary_ecg')
-        secondary = recording_fit.secondary_ecg;
-        info.windows.expected_sec = secondary.windows.expected_sec;
-        fprintf(['  WARNING: Secondary ECG validation used held-out %s predictions. ' ...
-            'Raw and scored ECG p95 %.2f and %.2f ms. %s clock unchanged.\n'], ...
-            secondary.method,1000*secondary.raw_p95_sec,1000*secondary.scored_p95_sec,recording_fit.reference)
-        writetable(secondary.windows,[recording_base '_secondary_ecg.csv'])
-        if ~isempty(secondary.blocks)
-            writetable(secondary.blocks,[recording_base '_secondary_ecg_blocks.csv'])
+    if isfield(recording_fit,'secondary_ecg') || isfield(recording_fit,'ecg_diagnostic')
+        if isfield(recording_fit,'secondary_ecg')
+            secondary = recording_fit.secondary_ecg;
+            info.windows.expected_sec = secondary.windows.expected_sec;
+            suffix = '_secondary_ecg';
+        else
+            secondary = recording_fit.ecg_diagnostic;
+            suffix = '_ecg_diagnostic';
         end
+        writetable(secondary.windows,[recording_base suffix '.csv'])
+        if ~isempty(secondary.blocks)
+            writetable(secondary.blocks,[recording_base suffix '_blocks.csv'])
+        end
+        recording_fit.ecg_bias_summary = ecg_bias_summary(recording_fit);
+        report_ecg_bias(recording_fit.ecg_bias_summary,recording_base)
+    elseif recording_fit.reference~="ECG"
+        fprintf('  No supported ECG bias prediction. Keeping raw ECG residuals.\n')
     end
     if ~isempty(info.summary)
         recording_fit.ecg_position = info;
@@ -815,6 +822,13 @@ after = recording_physiology_windows(remeasured,matched_segments,trigger_Fs,usab
     clock.duration_sec,[],clock.usable_sec);
 if isfield(delivery,'secondary_ecg')
     writetable(delivery.secondary_ecg,[recording_base '_delivered_secondary_ecg.csv'])
+    delivery.ecg_bias_summary = ecg_bias_summary(recording_fit,delivery.secondary_ecg);
+elseif isfield(delivery,'ecg_diagnostic')
+    writetable(delivery.ecg_diagnostic,[recording_base '_delivered_ecg_diagnostic.csv'])
+    delivery.ecg_bias_summary = ecg_bias_summary(recording_fit,delivery.ecg_diagnostic);
+end
+if isfield(delivery,'ecg_bias_summary')
+    report_ecg_bias([recording_fit.ecg_bias_summary;delivery.ecg_bias_summary],recording_base)
 end
 if isfield(recording_fit,'ecg_position') && recording_fit.ecg_position.active
     score = confirmed(confirmed.pair=="ECG" & confirmed.status=="accepted", ...
@@ -962,6 +976,21 @@ for j=1:height(report)
     row = [report(j,:) auxiliary(j,{'pulse_sec','pulse_error_sec'})];
     h = plot_auxiliary_alignment(row,windows,fit,confirmed);
     cleanup{j} = save_and_track_alignment_figure(h,directory,subject,4,sprintf('3_auxiliary%02d',j));
+end
+end
+
+function report_ecg_bias(rows,base)
+writetable(rows,[base '_ecg_bias_summary.csv'])
+r = rows(end,:);
+role = "ECG bias diagnostic only";
+if r.validation, role = "WARNING: Secondary ECG validation used held-out predictions"; end
+fprintf('  %s (%s, %s). Predictions for %d/%d windows. Raw and scored ECG p95 %.2f and %.2f ms.\n', ...
+    role,r.method,r.stage,r.predicted,r.windows,r.raw_p95_ms,r.scored_p95_ms)
+fprintf('  ECG minus scalp median absolute difference %.2f and %.2f ms across %d paired windows.\n', ...
+    r.raw_paired_median_abs_ms,r.scored_paired_median_abs_ms,r.shared)
+if isfinite(r.scored_max_difference_ms)
+    fprintf('  Raw and scored maximum model difference %.2f and %.2f ms, drift difference %+.2f and %+.2f ms.\n', ...
+        r.raw_max_difference_ms,r.scored_max_difference_ms,r.raw_drift_difference_ms,r.scored_drift_difference_ms)
 end
 end
 

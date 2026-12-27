@@ -271,6 +271,10 @@ for step = [0 .160]
     verifyEqual(testCase,f.reference,"Mastoid")
     verifyEqual(testCase,f.restarts.shift_sec,step,'AbsTol',1e-10)
     verifyEqual(testCase,f.secondary_ecg.shifts_sec,step,'AbsTol',1e-10)
+    summary = ecg_bias_summary(f);
+    verifyTrue(testCase,summary.validation)
+    verifyEqual(testCase,summary.raw_max_difference_ms,17,'AbsTol',1e-8)
+    verifyEqual(testCase,summary.scored_max_difference_ms,0,'AbsTol',1e-8)
     z = f.secondary_ecg.windows;
     verifyEqual(testCase,unique(z.era),[1;2])
     verifyEqual(testCase,z.expected_sec,.017*ones(height(z),1),'AbsTol',1e-10)
@@ -279,14 +283,96 @@ end
 
 function testPassingAndECGOnlyCasesUnchanged(testCase)
 [w,c,p] = fixture(["EOG_M2","ECG"],7,1);
-f = fit_recording_drift(w,c,{},"continuous",[],p);
-verifyFalse(testCase,isfield(f,'secondary_ecg'))
-verifyEqual(testCase,f.support,["EOG_M2","ECG"])
+for mode = ["continuous","leading"]
+    raw = fit_recording_drift(w,c,{},mode);
+    f = fit_recording_drift(w,c,{},mode,[],p);
+    verifyFalse(testCase,isfield(f,'secondary_ecg'))
+    verifyEqual(testCase,f.support,["EOG_M2","ECG"])
+    verifyEqual(testCase,rmfield(f,'ecg_diagnostic'),raw)
+    stats = ecg_bias_summary(f);
+    verifyFalse(testCase,stats.validation)
+    verifyEqual(testCase,stats.method,"position")
+    verifyEqual(testCase,stats.predicted,200)
+    verifyEqual(testCase,stats.raw_p95_ms,7,'AbsTol',1e-8)
+    verifyEqual(testCase,stats.scored_p95_ms,0,'AbsTol',1e-8)
+    verifyEqual(testCase,stats.raw_max_difference_ms, ...
+        raw.corroboration.max_difference_ms(raw.corroboration.pair=="ECG"),'AbsTol',1e-8)
+    verifyEqual(testCase,stats.scored_max_difference_ms,0,'AbsTol',1e-8)
+end
 [w,c,p] = fixture("ECG",19,13);
 f = fit_recording_drift(w,c,{},"continuous",[],p);
 verifyFalse(testCase,isfield(f,'secondary_ecg'))
+verifyFalse(testCase,isfield(f,'ecg_diagnostic'))
 verifyTrue(testCase,f.review_required)
 verifyEqual(testCase,f.review_id,"fit_physiology_alignment:ECGOnlyReviewRequired")
+end
+
+function testDiagnosticPreservesUnknownAndFreezesDelivery(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],7,1);
+unknown = w.time_sec<1200;
+p.codes(unknown) = NaN;
+p.episodes(unknown) = NaN;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+q = f.ecg_diagnostic;
+verifyEqual(testCase,nnz(isfinite(q.windows.expected_sec)),180)
+verifyEqual(testCase,q.windows.error_sec(1:20),q.windows.residual_sec(1:20))
+a = w;
+a.delay_sec = a.delay_sec-physiology_delay(f,a.time_sec);
+a.delay_sec(a.pair=="ECG") = a.delay_sec(a.pair=="ECG")+.002;
+a.status(a.time_sec==30) = "edge";
+a.status(a.time_sec==1230 & a.pair=="ECG") = "weak";
+[d,~,issue] = verify_physiology_alignment(w,a,f,c.duration_sec,[]);
+verifyEmpty(testCase,issue)
+verifyFalse(testCase,isfield(d,'secondary_ecg'))
+z = d.ecg_diagnostic;
+verifyEqual(testCase,z.expected_sec,q.windows.expected_sec)
+verifyEqual(testCase,z.delivered_error_sec,z.error_sec+.002,'AbsTol',1e-10)
+summary = ecg_bias_summary(f,z);
+verifyEqual(testCase,[summary.windows summary.predicted summary.shared],[198 179 198])
+verifyEqual(testCase,summary.scored_paired_median_abs_ms,2,'AbsTol',1e-9)
+verifyTrue(testCase,isnan(summary.scored_drift_difference_ms))
+end
+
+function testDiagnosticCannotAddOrRemoveDeliveryFailure(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],7,1);
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+raw = rmfield(f,'ecg_diagnostic');
+a = w;
+a.delay_sec = a.delay_sec-physiology_delay(f,a.time_sec);
+% Eight changed windows fail one position's p95 but pass the original
+% whole-recording ECG check. A larger loss must still block delivery.
+idx = find(w.pair=="ECG" & p.codes==3);
+a.delay_sec(idx(1:8)) = -.012;
+for missing = [false true]
+    if missing, a.status(a.pair=="ECG") = "weak"; end
+    [d0,~,issue0] = verify_physiology_alignment(w,a,raw,c.duration_sec,[]);
+    [d,~,issue] = verify_physiology_alignment(w,a,f,c.duration_sec,[]);
+    verifyEqual(testCase,rmfield(d,'ecg_diagnostic'),d0)
+    if missing
+        verifyEqual(testCase,issue.identifier,'verify_physiology_alignment:LostCorroboration')
+        verifyEqual(testCase,issue.identifier,issue0.identifier)
+        summary = ecg_bias_summary(f,d.ecg_diagnostic);
+        verifyEqual(testCase,summary.windows,0)
+        verifyTrue(testCase,isnan(summary.scored_p95_ms))
+    else
+        verifyEmpty(testCase,issue)
+        verifyEmpty(testCase,issue0)
+    end
+end
+end
+
+function testDiagnosticConstantAndNoPrediction(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],6,6);
+p.codes(:) = 3;
+p.episodes(:) = 1;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyEqual(testCase,f.ecg_diagnostic.method,"paired block constant")
+verifyFalse(testCase,isfield(f,'secondary_ecg'))
+p.codes(:) = NaN;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyFalse(testCase,isfield(f,'ecg_diagnostic'))
+verifyEqual(testCase,f.reference,"Mastoid")
+verifyEqual(testCase,f.support,["ECG","Mastoid"])
 end
 
 function testLocalPeakOnly(testCase)

@@ -20,8 +20,19 @@ has_delivery = ~isempty(after);
 has_restarts = has_fit && isfield(timing,'restarts') && ~isempty(timing.restarts);
 has_position = has_fit && isfield(timing,'ecg_position') && ~isempty(timing.ecg_position) && ...
     ~isempty(timing.ecg_position.windows) && any(isfinite(timing.ecg_position.windows.code));
+scores = table();
+if has_fit && timing.reference~="ECG"
+    if isfield(timing,'secondary_ecg') && ~isempty(timing.secondary_ecg)
+        scores = timing.secondary_ecg.windows;
+        role = "Used for validation";
+    elseif isfield(timing,'ecg_diagnostic') && ~isempty(timing.ecg_diagnostic)
+        scores = timing.ecg_diagnostic.windows;
+        role = "Diagnostic only";
+    end
+end
+has_scores = ~isempty(scores) && any(isfinite(scores.expected_sec));
 h = figure('Color','w','Name','Recording-wide physiological timing');
-layout = tiledlayout(h,2+has_fit+has_position+has_delivery,1,'TileSpacing','compact','Padding','compact');
+layout = tiledlayout(h,2+has_fit+has_position+has_delivery+has_scores,1,'TileSpacing','compact','Padding','compact');
 heading = "Recording-wide timing";
 if has_fit
     heading = heading + sprintf('  |  Reference %s  |  First trigger %+.2f ms  |  Drift %+.3f ppm', ...
@@ -99,6 +110,9 @@ if has_delivery
     yline(delivered,0,'Color',ink)
     ylabel(delivered,'Residual (ms)')
     panels = [panels delivered];
+end
+if has_scores
+    panels = [panels ecg_comparison(nexttile(layout),scores,after,role,unit,ink,colors(pairs=="ECG",:))];
 end
 
 coverage = nexttile(layout);
@@ -208,6 +222,43 @@ end
 set(panels,'FontSize',11,'Box','off')
 linkaxes(panels,'x')
 xlim(delay,[0 stop(end)/unit])
+end
+
+function ax = ecg_comparison(ax,w,after,role,unit,ink,orange)
+% Keep the raw measurement in the score wherever no bias was established.
+% The final figure uses the actual confirmed ECG on the original grid.
+stage = "before resampling";
+if ~isempty(after)
+    stage = "after resampling";
+    beats = after(after.pair=="ECG" & after.status=="accepted",:);
+    [keep,i] = ismember([w.segment w.time_sec],[beats.segment beats.time_sec],'rows');
+    w = w(keep,:);
+    w.residual_sec = beats.delay_sec(i(keep));
+end
+ax.Tag = 'recording_ecg_comparison';
+hold(ax,'on')
+yline(ax,0,'Color',ink,'HandleVisibility','off')
+ylabel(ax,'Residual (ms)')
+if isempty(w)
+    title(ax,"No confirmed ECG windows " + stage)
+    return
+end
+t = w.time_sec/unit;
+known = isfinite(w.expected_sec);
+raw = 1000*w.residual_sec;
+scored = raw;
+scored(known) = raw(known)-1000*w.expected_sec(known);
+plot(ax,t(known),raw(known),'.','Color',orange,'MarkerSize',9,'DisplayName','Raw ECG')
+plot(ax,t(known),scored(known),'.','Color',ink,'MarkerSize',9,'DisplayName','Bias-corrected ECG')
+if any(~known)
+    plot(ax,t(~known),raw(~known),'x','Color',[.44 .47 .50],'MarkerSize',4, ...
+        'DisplayName','Raw only (no prediction)')
+end
+errors = sort(abs([raw scored]),1);
+p95 = errors(ceil(.95*height(w)),:);
+title(ax,sprintf('ECG %s   |   %s   |   Bias estimated for %d/%d windows   |   Absolute p95 %.2f to %.2f ms', ...
+    stage,role,nnz(known),height(w),p95))
+legend(ax,'Location','northoutside','Orientation','horizontal','Box','off','AutoUpdate','off')
 end
 
 function ax = position_panel(ax,timing,unit,ink)

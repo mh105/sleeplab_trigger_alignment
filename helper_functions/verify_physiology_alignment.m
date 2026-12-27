@@ -97,8 +97,12 @@ elseif position
     end
 end
 if isfield(timing,'secondary_ecg')
-    [delivery.secondary_ecg,issue] = verify_secondary(timing,before,confirmed);
+    [delivery.secondary_ecg,shared] = score_secondary(timing.secondary_ecg.windows,timing.reference,before,confirmed);
+    issue = verify_secondary(delivery.secondary_ecg,shared);
     if isempty(failure), failure = issue; end
+elseif isfield(timing,'ecg_diagnostic')
+    % Score the same frozen predictions, without changing any raw test.
+    delivery.ecg_diagnostic = score_secondary(timing.ecg_diagnostic.windows,timing.reference,before,confirmed);
 end
 if isfield(timing,'corroboration')
     comparisons = confirmed;
@@ -157,26 +161,34 @@ if ~isempty(failure) && nargout < 3
 end
 end
 
-function [score,issue] = verify_secondary(timing,before,confirmed)
-% Validate the original ECG observations and shared centers again. The
-% delivered samples may neither train a prediction nor choose a new code.
-score = timing.secondary_ecg.windows;
-issue = [];
+function [score,shared] = score_secondary(score,reference,before,confirmed)
+% No new position estimates or peak selection on the delivered signal.
 rows = before.pair=="ECG" & before.status=="accepted";
 ecg = confirmed(rows,:);
-[bias,code] = expected_ecg_bias(timing,ecg);
-assert(isequal(score.time_sec,ecg.time_sec) && isequal(score.segment,ecg.segment), ...
+assert(isequal(score.time_sec,ecg.time_sec) && isequal(score.segment,ecg.segment) && ...
+    height(unique(score(:,{'segment','time_sec'})))==height(score), ...
     'verify_physiology_alignment:WindowMismatch','Secondary ECG prediction grid changed.')
+bias = score.expected_sec;
+bias(isnan(bias)) = 0;
 score.interior = ecg.status~="edge";
 score.confirmed = ecg.status=="accepted" & isfinite(ecg.delay_sec);
 score.delivered_sec = ecg.delay_sec;
 score.delivered_error_sec = ecg.delay_sec-bias;
 score.reproduction_sec = ecg.delay_sec-score.residual_sec;
-base = confirmed(confirmed.pair==timing.reference & confirmed.status=="accepted",:);
+base = confirmed(confirmed.pair==reference & confirmed.status=="accepted",:);
 [found,idx] = ismember([ecg.segment ecg.time_sec],[base.segment base.time_sec],'rows');
+score.paired_raw_sec = nan(height(ecg),1);
 score.paired_error_sec = nan(height(ecg),1);
 shared = found & score.confirmed & isfinite(score.difference_sec);
+score.paired_raw_sec(shared) = score.delivered_sec(shared)-base.delay_sec(idx(shared));
 score.paired_error_sec(shared) = score.delivered_error_sec(shared)-base.delay_sec(idx(shared));
+end
+
+function issue = verify_secondary(score,shared)
+% These extra gates apply only when the original validation needed bias.
+issue = [];
+code = score.code;
+code(isnan(score.expected_sec)) = NaN;
 % A constant pools paired evidence across positions within an interval.
 % Keep checking ECG itself even in positions with no direct scalp pairs.
 if ismember('validation_group',score.Properties.VariableNames)

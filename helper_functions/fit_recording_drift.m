@@ -183,13 +183,12 @@ end
 function [fit,probes,issue,restart_checks] = fit_current(windows,clock,probes,trigger_mode, ...
         terminal,position,zones,selected,fast,sustained)
 clock.position = [];
-if trigger_mode=="continuous" && ~isempty(position)
-    if isfield(position,'locate')
+if ~isempty(position)
+    if trigger_mode=="continuous" && isfield(position,'locate')
         position.local = position.locate(probes,terminal);
         position = rmfield(position,'locate');
     end
-    clock.position = position;
-    if isfield(clock,'restarts'), clock.position.restarts = clock.restarts; end
+    if isfield(clock,'restarts'), position.restarts = clock.restarts; end
     % Do not learn the expected ECG bias from any disputed neighborhood,
     % including overlapping proposals that cross an episode or bin edge.
     omit = false(height(windows),1);
@@ -204,7 +203,9 @@ if trigger_mode=="continuous" && ~isempty(position)
             omit = omit | (windows.segment==s & abs(windows.local_sec-group.center_sec(j))<=480+width+6);
         end
     end
-    clock.position.omit = omit;
+    position.omit = omit;
+    % Leading mode may describe a bias, but must pass the raw checks.
+    if trigger_mode=="continuous", clock.position = position; end
 end
 restart_checks = table();
 if isfield(clock,'restarts') && ~isempty(clock.restarts)
@@ -286,6 +287,18 @@ if isempty(issue) && isfield(fit,'restarts')
 end
 if ~isempty(issue)
     fit = [];
+elseif fit.reference~="ECG" && ~isempty(position) && ~isfield(fit,'secondary_ecg')
+    % Only the final clock needs a diagnostic. Never attach predictions
+    % to secondary_ecg here. That field changes votes and delivery gates.
+    try
+        q = validate_secondary_ecg(windows,fit,position,true);
+        if ~isempty(q), fit.ecg_diagnostic = q; end
+    catch exception
+        % An optional waveform read or diagnostic fit must not trigger
+        % another drift search or change the raw alignment decision.
+        warning('fit_recording_drift:ECGDiagnosticUnavailable', ...
+            'Could not report ECG bias (%s). %s',exception.identifier,exception.message)
+    end
 end
 end
 
