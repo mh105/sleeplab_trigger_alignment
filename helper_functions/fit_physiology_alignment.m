@@ -117,11 +117,15 @@ for p = 1:numel(pairs)
         end
         assert(consistency >= 0.8,'fit_physiology_alignment:UnstablePolarity', ...
             '%s has inconsistent %s peak polarity.',label,pairs(p))
+        changes = [];
+        if pairs(p)=="ECG" && ismember('ecg_fold_change',subset.Properties.VariableNames)
+            changes = subset.ecg_fold_change;
+        end
         [model(p,:),cv95(p),bin_medians(:,p),local_errors(p,:),errors] = ...
-            validate_fit(t,y,bin,limits,label,pairs(p));
+            validate_fit(t,y,bin,limits,label,pairs(p),changes);
         if pairs(p)=="ECG"
             % Preserve the signed out-of-fold errors on their original grid.
-            % A later scalp calibration must never refit the ECG folds.
+            % A later constant calibration scores these same ECG folds.
             ecg_holdout = table(subset.time_sec,errors,'VariableNames',{'time_sec','error_sec'});
         end
     catch exception
@@ -192,7 +196,11 @@ if ismember('segment',windows.Properties.VariableNames)
             continue
         end
         try
-            line = validate_fit(t(keep),w.delay_sec(keep),bin(keep),limits,label,timing.reference);
+            changes = [];
+            if timing.reference=="ECG" && ismember('ecg_fold_change',w.Properties.VariableNames)
+                changes = w.ecg_fold_change(keep,:);
+            end
+            line = validate_fit(t(keep),w.delay_sec(keep),bin(keep),limits,label,timing.reference,changes);
         catch exception
             if ~startsWith(exception.identifier,'fit_physiology_alignment:')
                 rethrow(exception)
@@ -212,7 +220,7 @@ covered = numel(t) >= limits.min_windows && numel(populated) >= limits.min_bins 
     populated(1) == 1 && populated(end) == 10 && max(diff([0;sort(t);1])) <= limits.max_gap;
 end
 
-function [line,p95,medians,local_p95,residual] = validate_fit(t,y,bin,limits,label,pair)
+function [line,p95,medians,local_p95,residual] = validate_fit(t,y,bin,limits,label,pair,changes)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
 % Split a bin straddling an EDF restart, but hold out the entire bin
@@ -238,9 +246,16 @@ x = accumarray(group,t,[],@median);
 d = accumarray(group,y,[],@median);
 line = median_line(x,d,cells(:,2),false);
 folds = zeros(numel(blocks),numel(line));
+% A position refit supplies independently calibrated delays for each fold.
+% The held-out tenth contributes to neither calibration nor clock fitting.
+training = repmat(d,1,numel(blocks));
 for k = 1:numel(blocks)
     keep = cells(:,1) ~= blocks(k);
-    folds(k,:) = median_line(x(keep),d(keep),cells(keep,2),false);
+    if ~isempty(changes)
+        fold_y = y+changes(:,blocks(k));
+        training(:,k) = accumarray(group,fold_y,[],@median);
+    end
+    folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),false);
 end
 models = [line;folds];
 predictions = [models models*limits.design'];
@@ -254,7 +269,7 @@ if all(abs(predictions(:,2)) <= limits.negligible)
     line = median_line(x,d,cells(:,2),true);
     for k = 1:numel(blocks)
         keep = cells(:,1) ~= blocks(k);
-        folds(k,:) = median_line(x(keep),d(keep),cells(keep,2),true);
+        folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),true);
     end
 elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
     error('fit_physiology_alignment:AmbiguousDrift', ...
@@ -266,6 +281,9 @@ if max(abs(limits.design*line'+limits.added)) > limits.max_delay
         '%s %s delay approaches the lag search boundary.',label,pair)
 end
 [~,index] = ismember(bin,blocks);
+if ~isempty(changes)
+    y = y+changes(sub2ind(size(changes),(1:numel(bin))',bin));
+end
 residual = y-sum(design(t,limits.cuts).*folds(index,:),2);
 medians = nan(10,1);
 medians(blocks) = arrayfun(@(k) median(residual(bin==k)),blocks);

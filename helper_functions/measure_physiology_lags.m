@@ -22,6 +22,7 @@ function [windows, channel_quality, stats] = measure_physiology_lags(segment, ee
 % No individual peak selection is applied before pooling.
 
 pooling = nargin >= 11;
+extended = pooling && isfield(pool,'extended') && pool.extended;
 stats = [];
 knots = [];
 edf_labels = {'E1','M2','E2','ECG II','M1'};
@@ -222,7 +223,7 @@ for p = 1:np
                 position = interp1(knots(:,1),knots(:,2),grid) - k0;
             end
             [r,lags,retained,reason,moments] = masked_lags(x,y,rail,hd_fir,edf_fir, ...
-                position,rate,fs,search_samples,recover,pooling);
+                position,rate,fs,search_samples,recover,pooling,extended);
             windows.retained_fraction(row) = retained;
             if reason ~= "ok"
                 windows.status(row) = reason;
@@ -343,7 +344,7 @@ b = fir1(2*radius,[low 30]/(rate/2),taper);
 b = b - sum(b)*taper/sum(taper);
 end
 
-function [r,lags,fraction,reason,moments] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius,recover,pooling)
+function [r,lags,fraction,reason,moments] = masked_lags(x,y,rail,hb,eb,position,rate,fs,radius,recover,pooling,extended)
 % Keep the same EDF samples for every hypothesis. HD has an extra search
 % radius of context on each side, inside the existing 3 s of padding.
 r = [];
@@ -356,7 +357,11 @@ central = 1+3*rate:numel(y)-3*rate;
 native = clean(central);
 keep = native(1:rate/fs:end);
 fraction = mean(keep);
-if fraction < 0.5 || (recover && mean(abs(y(central(native))) >= 1000) > 0.02)
+% Only corroboration of a frozen position refit may use shorter fragments.
+% Keep all rail, filter and voltage checks. Individual delays never use this.
+minimum = .5;
+if extended && recover && numel(keep)==60*fs, minimum = .25; end
+if fraction < minimum || (recover && mean(abs(y(central(native))) >= 1000) > 0.02)
     return
 end
 

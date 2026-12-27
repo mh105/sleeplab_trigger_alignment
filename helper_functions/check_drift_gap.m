@@ -31,6 +31,12 @@ for width = [10 20]
     time_sec = b.time_sec(use);
     width_sec = repmat(width,size(time_sec));
     before_sec = b.delay_sec(use)-physiology_delay(fit,origin+time_sec);
+    bias_sec = zeros(size(time_sec));
+    if pair=="ECG" && isfield(fit,'ecg_position') && fit.ecg_position.active && ...
+            isfield(fit.ecg_position,'refit') && fit.ecg_position.refit && ...
+            ismember('position_bias_sec',b.Properties.VariableNames)
+        bias_sec = b.position_bias_sec(use);
+    end
     after_sec = nan(size(time_sec));
     usable = true(size(time_sec));
     if delivery
@@ -40,14 +46,14 @@ for width = [10 20]
         usable = a.status(use)=="accepted" & sign(a.peak_r(use))==polarity;
         after_sec = a.delay_sec(use);
     end
-    parts{width/10} = table(time_sec,width_sec,before_sec,after_sec,usable);
+    parts{width/10} = table(time_sec,width_sec,before_sec,after_sec,usable,bias_sec);
 end
 w = sortrows(vertcat(parts{:}),'time_sec');
 w.selected = false(height(w),1);
 gap = struct('anchors_sec',anchors,'windows',w,'max_spacing_sec',NaN);
 % A contradicting observation cannot be avoided by choosing another width.
-r = w.before_sec;
-if delivery, r = [r;w.after_sec(w.usable)]; end
+r = w.before_sec-w.bias_sec;
+if delivery, r = [r;w.after_sec(w.usable)-w.bias_sec(w.usable)]; end
 if any(~isfinite(r) | abs(r)>0.015)
     status = "Short-window residual exceeds 15 ms or is missing";
     return

@@ -6,6 +6,26 @@ function setupOnce(~)
 addpath(fullfile(fileparts(fileparts(mfilename('fullpath'))),'helper_functions'))
 end
 
+function testShortFragmentsOnlyForExtendedPooling(testCase)
+[args,pool] = fixture();
+fs = args{3}.Fs;
+% Retain approximately 20 seconds of the window centered at 120 s.
+% Sparse rails and their filter guards mask this interval without
+% triggering the separate rejection for a sustained flat electrode.
+args{6}{1}(90*fs+1:50:130*fs) = 1465;
+args{6}{1}(150*fs+1:50:210*fs) = 1465;
+pool.pairs = "Mastoid";
+ordinary = measure_physiology_lags(args{:});
+verifyEqual(testCase,ordinary.status(ordinary.time_sec==120 & ordinary.pair=="Mastoid"),"bad signal")
+[~,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyEqual(testCase,s.n(2:3),[0;0])
+pool.extended = true;
+[~,~,s] = measure_physiology_lags(args{:},[],[0 420],[],pool);
+verifyGreaterThan(testCase,s.n(2),15*fs)
+verifyLessThan(testCase,s.n(2),20*fs)
+verifyEqual(testCase,s.n(3),0)
+end
+
 function testSumsPreserveLagSignAndMaskClippedNativeSamples(testCase)
 [args,pool] = fixture();
 args{2}.EEG.data = circshift(args{2}.EEG.data,9,2);

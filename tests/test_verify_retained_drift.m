@@ -159,6 +159,35 @@ verifyError(testCase,@()verify_retained_drift(p,w,fit,a), ...
     'verify_retained_drift:WindowMismatch')
 end
 
+function testShortECGPredictionsRequireActiveRefit(testCase)
+[p,w,~,fit,a] = gap_fixture();
+w.pair(:) = "ECG";
+a.pair(:) = "ECG";
+p{1}.candidate.pair = "ECG";
+p{1}.polarity = 1;
+for field = ["windows10" "windows20" "after10" "after20"]
+    p{1}.(field).pair(:) = "ECG";
+    p{1}.(field).delay_sec = p{1}.(field).delay_sec+.016;
+    p{1}.(field).position_bias_sec = repmat(.016,height(p{1}.(field)),1);
+end
+% Replaying the original fit must ignore labels saved with the final fit.
+[~,issue] = verify_retained_drift(p,w,fit);
+verifyNotEmpty(testCase,issue)
+fit.reference = "ECG";
+fit.ecg_position.active = true;
+fit.ecg_position.refit = true;
+fit.ecg_position.windows = w(:,{'segment','time_sec'});
+fit.ecg_position.windows.code = 3*ones(height(w),1);
+fit.ecg_position.windows.expected_sec = zeros(height(w),1);
+[p,issue] = verify_retained_drift(p,w,fit);
+verifyEmpty(testCase,issue)
+[~,issue] = verify_retained_drift(p,w,fit,a);
+verifyEmpty(testCase,issue)
+p{1}.after10.delay_sec(1) = .04;
+[~,issue] = verify_retained_drift(p,w,fit,a);
+verifyNotEmpty(testCase,issue)
+end
+
 function testShortVetoAndConfirmation(testCase)
 [p,w,~,fit,a] = gap_fixture();
 % Even an unselected reliable measurement can veto the fallback.

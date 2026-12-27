@@ -211,8 +211,8 @@ xlim(delay,[0 stop(end)/unit])
 end
 
 function ax = position_panel(ax,timing,unit,ink)
-% Display the original observations against the final clock. Predictions
-% already include the offset adjustment and are only used for validation.
+% Display the original observations against the final clock. Distinguish
+% a refit of corrected measurements from predictions for validation alone.
 info = timing.ecg_position;
 w = info.windows;
 y = 1000*w.residual_sec;
@@ -241,6 +241,9 @@ if info.active && any(predicted)
     plot(ax,w.time_sec(predicted)/unit,1000*w.expected_sec(predicted),'+', ...
         'Color',ink,'MarkerSize',4,'DisplayName','Expected ECG bias')
     role = "Validation only";
+    if isfield(info,'refit') && info.refit
+        role = "ECG measurements corrected before fitting";
+    end
 end
 sensitivity = "Within-position drift unavailable";
 if isfinite(info.drift_difference_sec)

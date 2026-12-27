@@ -87,7 +87,17 @@ elseif position
     end
 end
 if isfield(timing,'corroboration')
-    [report,issue] = corroborate_physiology(confirmed,timing);
+    comparisons = confirmed;
+    if position && isfield(timing.ecg_position,'refit') && timing.ecg_position.refit
+        % Compare the same bias-corrected observations that informed the
+        % refit. Keep raw delivered delays for all reproduction checks.
+        rows = comparisons.pair=="ECG" & comparisons.status=="accepted";
+        [bias,state] = expected_ecg_bias(timing,comparisons(rows,:));
+        comparisons.delay_sec(rows) = comparisons.delay_sec(rows)-bias;
+        idx = find(rows);
+        comparisons.status(idx(isnan(state))) = "unsupported position";
+    end
+    [report,issue] = corroborate_physiology(comparisons,timing);
     if isempty(failure), failure = issue; end
     % Verify the *same* supporting methods. A new peak or a different
     % method after resampling cannot substitute for lost corroboration.

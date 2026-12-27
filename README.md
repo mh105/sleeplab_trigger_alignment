@@ -34,10 +34,11 @@ The pipeline tests all four physiological comparisons and prefers native
 HD `Lm − Rm` against the original EDF `M1 − M2`. Automatic alignment needs
 corroboration. If only one clock passes, a second comparison may still
 confirm it by pooling waveforms. ECG by itself always stops for review.
-When ECG supplies the clock, a stable discrepancy confirmed by pooled
-scalp waveforms can adjust its initial offset. The drift stays fixed.
-Repeated body positions can help predict ECG measurement bias during
-validation. The resampler never applies an offset when the subject turns.
+When ECG supplies the clock, simultaneous scalp waveforms can reveal a
+repeatable ECG bias by body position. The pipeline subtracts verified
+biases from ECG observations and refits the common offset and drift.
+Otherwise it tests a constant offset adjustment. A turn never introduces
+a jump in the resampling clock.
 A simultaneous clinical EDF flatline can qualify for a verified offset
 change even if no trigger is lost.
 Mastoid, EOG or ECG timing can also establish temporary changes in drift
@@ -86,7 +87,7 @@ The ten rows below correspond to the progress checklist for a full run of
 | 1 | Load or find the EDF trigger channel | `SleepEEG_loadedf`, `auto_trig_channel` | Trigger trace and native trigger sampling rate |
 | 2 | Load the HD-EEG recording | `ANT_interface_loadset` | EEGLAB `EEG` structure at 500 Hz |
 | 3 | Load the clinical EDF | `SleepEEG_loadedf` | Complete EDF and 256 Hz scalp-channel clock |
-| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_auxiliary_outages`, `correct_auxiliary_clock`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `fit_physiology_alignment`, `physiology_region_checks`, `verify_auxiliary_continuity`, `pool_physiology_evidence`, `calibrate_ecg_offset` | Segment clocks, one clinical correction and local timing checks |
+| 4 | Match triggers, select usable ranges and check physiology | `extract_triggers`, `align_trigger_clocks`, `detect_auxiliary_outages`, `correct_auxiliary_clock`, `detect_usable_range`, `measure_physiology_lags`, `detect_physiology_interruptions`, `detect_sustained_drift`, `fit_physiology_alignment`, `physiology_region_checks`, `verify_auxiliary_continuity`, `pool_physiology_evidence`, `measure_ecg_position_bias`, `refit_ecg_positions`, `calibrate_ecg_offset` | Segment clocks, one clinical correction and local timing checks |
 | 5 | Truncate HD-EEG channels | `truncate_eeg_segments` | One channels-by-samples array per segment selected for resampling |
 | 6 | Resample the segments | `resample_eeg_segments`, `verify_physiology_alignment` | Filtered HD-EEG on the EDF sample grid and verification of delivered timing |
 | 7 | Rebuild the full timeline | `concatenate_eeg_segments`, `usable_edf_mask` | EDF-length array plus matched and usable sample masks |
@@ -959,6 +960,15 @@ including at least one scalp comparison. The five overlapping rate estimates
 test consistency through the rise or fall. A position-related change in ECG
 alone cannot establish a sustained ramp.
 
+The provisional search spans 10–90 minutes on a two-minute grid. Each
+signal needs five measurements on each flank and eight inside, a change
+of at least 4 ms and at least four times its median absolute residual.
+The fitted intervals must overlap by at least half the longer duration,
+with signed increments agreeing within 3 ms. The mean rate in each
+overlapping interval must fall between half and twice the fitted extra
+rate, in the same direction. Withheld predictions must beat both simpler
+models for each signal and stay within a 5 ms spread across refits.
+
 The accepted increment stays fixed while the ordinary recording-wide drift
 is refitted. The recording figure marks its limits. The `_sustained.csv`
 report gives the timing, witnesses and prediction errors. Step 6
@@ -1050,7 +1060,9 @@ at most 120 s between centers including the two regular endpoints. Keep
 the windows disjoint from one another and the endpoints, including 3 s of
 filter padding on each side. Require the same peak sign as both endpoints.
 Every eligible short-window residual must be within ±15 ms, even for windows
-outside the chosen three. These observations contribute only to coverage.
+outside the chosen three. For a position refit, score a short ECG window
+against the frozen bias only if the native EDF position is stable throughout
+that window. These observations contribute only to coverage.
 They never increase regular counts or support a new slope through this check.
 
 **An isolated secondary peak can trigger a separate check.** Two comparisons
@@ -1216,10 +1228,48 @@ fits, `partial_support` lists qualifying shared-window comparisons and
 `pool.support` lists confirming pooled waveforms when pooling ran.
 Unresolved candidates keep `review_required` set.
 
+#### Refit ECG delays by position
+
+For an ECG reference with continuous triggers and no modeled clinical
+restart, [measure ECG minus scalp delay](helper_functions/measure_ecg_position_bias.m)
+at shared centers. Recenter the scalp correlation sums on each concurrent
+ECG observation before pooling within a position episode and recording
+tenth. A common clock error cancels in this difference. Each block needs
+four windows and consistent full and split-half peaks. Report the scalp
+derivations separately, then combine their medians with equal weight.
+
+The [position refit](helper_functions/refit_ecg_positions.m) uses these
+provisional safeguards.
+
+1. Require at least ten contributing centers, two separate episodes and
+   two recording tenths per position in a single derivation. At least one
+   derivation must show a change of 5 ms or more between supported codes
+   in the same segment, consistent with the pooled direction. Simultaneous
+   leads do not add minutes. Exclude estimates over 25 ms in magnitude or
+   with more than 5 ms spread between derivations.
+2. Withhold each tenth from calibration and clock fitting. To score a
+   window, also exclude its position episode and adjacent filter padding
+   from its bias estimate. Require predictions for at least 80% of accepted
+   ECG observations, agreement with the final bias within 5 ms and a mean
+   gain across supported positions of at least 1 ms over a constant.
+3. Subtract the bias from supported ECG delays and repeat the recording
+   fit, preserving verified rate changes. Changing or unknown positions
+   cannot train the clock. Retest drift boundaries and ordinary intervals.
+   Keep the 15 ms held-out p95 limit overall and for each supported code.
+   Verify the fitted clock against pooled scalp waveforms again, both
+   before and after resampling. Unknown positions retain zero expected
+   bias during delivery checks. No position code enters the sample map.
+4. If the final pool lacks coverage, verification alone may use at least
+   15 clean seconds in a 60 s scalp window. The 30 s minimum for estimating
+   delays and biases stays in force. Keep clipping and filter masks,
+   peak tests and disagreement checks. Contradictions or failed verification
+   stop export.
+
 #### Calibrate the ECG offset
 
 QRS shape differences can bias the delay between clinical ECG and HD
-`Lm − Rm`. Once ECG timing has passed all required corroboration checks,
+`Lm − Rm`. If no position refit qualifies and ECG timing has passed
+all required corroboration checks,
 [test one constant adjustment](helper_functions/calibrate_ecg_offset.m)
 against the pooled scalp measurements. The signed residual is the extra
 HD advance in milliseconds. A negative residual reduces the advance.
@@ -1283,7 +1333,7 @@ least 1 ms improvement over the alternative in both directions for every
 tested method. Otherwise stop for review. This diagnostic never installs
 an alternative slope.
 
-**Prediction on withheld observations.** The [ECG bias check](helper_functions/validate_ecg_bias.m)
+**Prediction for a constant adjustment.** The [ECG bias check](helper_functions/validate_ecg_bias.m)
 uses the original clock and fixed waveform measurements. Thresholds
 are provisional.
 
@@ -1309,9 +1359,9 @@ are provisional.
    p95 must improve and stay within 15 ms overall and within 15 ms for
    every predicted code. Missing evidence leaves the ordinary margin in force.
 
-The offset still comes solely from the scalp calibration. Neither the
-position codes nor the ECG predictions enter the sample map, establish
-a drift zone or corroborate an ECG-only recording.
+For this constant adjustment the offset comes solely from the scalp
+calibration. The position codes and predicted biases cannot create sampling
+steps, establish a drift zone or corroborate an ECG-only recording.
 
 #### Look for contradictory local evidence
 
@@ -1404,7 +1454,9 @@ recording-wide results.
 | `_windows.csv` | Original measurements, segment index, local seconds and elapsed EDF seconds |
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
-| `_ecg_calibration.csv` | For ECG with pooled support, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
+| `_position_blocks.csv`, `_position_bias.csv` | ECG minus scalp measurements by episode and recording tenth, and summaries per derivation and position |
+| `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment and position |
+| `_ecg_calibration.csv` | For constant calibration, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |
 | `_ecg_sensitivity.csv` | Opposite-half scalp prediction errors for materially different drift estimates, when testable |

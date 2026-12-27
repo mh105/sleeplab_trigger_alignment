@@ -73,6 +73,7 @@ if nargin>=4, fit.trigger_mode = string(trigger_mode); end
 if nargin>=5 && ~isempty(terminal)
     times = terminal.edges;
     difference = physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times);
+    fit.boundary_times_sec = [fit.boundary_times_sec;origin+times(:)];
     fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
     if max(abs(difference))>.015
         error('fit_physiology_alignment:LocalDisagreement', ...
@@ -157,41 +158,18 @@ end
 % Check the common clock against the local predictions at both boundaries.
 % Also check independent stretches between changes for residual trends.
 fit.boundary_errors_sec = zeros(0,1);
+fit.boundary_times_sec = zeros(0,1);
 for j = 1:numel(selected)
     p = probes{selected(j)};
     knots = p.fit.zone(1:2);
     predicted = p.fit.baseline(1)+p.fit.baseline(2)*knots+[0 p.fit.zone(3)];
     difference = physiology_delay(fit,zones(fast(j),1:2))-predicted;
+    fit.boundary_times_sec = [fit.boundary_times_sec;zones(fast(j),1:2)'];
     fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
     if max(abs(difference))>0.015
         error('fit_physiology_alignment:LocalDisagreement', ...
             'Zone %d disagrees with the common correction by more than 15 ms.',j)
     end
 end
-w = windows(windows.status=="accepted" & windows.pair==fit.reference,:);
-w.delay_sec = w.delay_sec - physiology_delay(fit,w.time_sec);
-breaks = zones(:,1:2);
-if isfield(fit,'restarts')
-    breaks = sortrows([breaks; fit.restarts.gap_start_sec fit.restarts.gap_end_sec]);
-end
-starts = [clock.usable_sec(1);breaks(:,2)];
-stops = [breaks(:,1);clock.usable_sec(2)];
-for s = unique(w.segment)'
-    for i = 1:numel(starts)
-        use = w.segment==s & w.time_sec>=starts(i) & w.time_sec<=stops(i);
-        t = w.time_sec(use);
-        if numel(t)<10 || t(end)-t(1)<300 || max(diff(t))>diff(t([1 end]))/2
-            continue
-        end
-        y = w.delay_sec(use);
-        [a,b] = find(triu(true(numel(t),numel(t)),1));
-        change = median((y(b)-y(a))./(t(b)-t(a)))*(t(end)-t(1));
-        fprintf('  Segment %d, ordinary interval %.1f to %.1f min, residual trend %+.2f ms\n', ...
-            s,t(1)/60,t(end)/60,1000*change)
-        if abs(change)>0.015
-            error('fit_physiology_alignment:ResidualTrend', ...
-                'Ordinary drift is inconsistent across %.1f to %.1f s in segment %d.',t(1),t(end),s)
-        end
-    end
-end
+check_ordinary_trends(windows,fit)
 end
