@@ -969,10 +969,9 @@ before scanning the remaining delays. After resampling,
 in the interior and check the ordinary flank, free boundary and endpoint.
 The delivery filter excludes one minute at the edge. Require at least
 five verifiable interior observations beyond that guard and apply the
-gap limit over the remaining span. If a rapid ECG probe stays in one
-position throughout, a verified position refit can supply a fixed bias
-for its two boundary predictions and delivery checks. Retain the raw
-delays to check reproduction of the signed change.
+gap limit over the remaining span. The [local ECG validation](#local-ecg-validation)
+can account for a fixed bias at both boundaries. Retain the raw delays
+to check reproduction of the signed change.
 
 #### Sustained changes with a return to the ordinary rate
 
@@ -1382,8 +1381,9 @@ The following thresholds are provisional.
    must retain or improve their median absolute agreement.
 4. The original ECG fit must pass its 15 ms held-out p95 limit. Add the
    absolute adjustment to that p95 as a conservative upper bound. If the
-   bound exceeds 15 ms, the [position check](#validate-ecg-by-position)
-   below can evaluate the signed errors for a continuous recording
+   bound exceeds 15 ms, a knot exceeds 15 ms, or an eligible local
+   ECG median exceeds 10 ms, the [position check](#validate-ecg-by-position)
+   below can evaluate signed errors for a continuous recording
    without modeled clinical restarts. Keep every local restart limit,
    search margin and drift boundary limit. Repeat local timing checks on
    the proposed clock.
@@ -1408,8 +1408,9 @@ so the common clock cancels. The recording figure shows the observations
 by position and any frozen predictions separately.
 
 **Secondary ECG with a scalp clock.** In continuous mode the pipeline
-tries the ordinary checks first. If estimates conflict, or a proposed
-drift change fails only the ECG peak check, it can
+tries the ordinary checks first. If estimates conflict, a proposed
+drift change fails only the ECG peak check, or an accepted change fails
+a [local ECG delay check](#local-ecg-validation), it can
 [predict the ECG bias](helper_functions/validate_secondary_ecg.m) from
 simultaneous ECG minus reference delays. The clock cancels from this
 difference. The offset, drift, rate changes, restart steps and sampled
@@ -1432,7 +1433,7 @@ output stay fixed. Leading mode retains its full verification requirements.
    block deletion. Only the diagnostic ECG model is fitted again.
    Contradictory scalp timing, unstable polarity and conflicting restart
    shifts still require review. A previously agreeing raw ECG can retain
-   its role when only a local peak needed validation.
+   its role when only a local delay needed validation.
 4. For a disputed local peak the original contrast, flanks and gaps
    must pass unchanged. Require simultaneous agreement at each disputed
    center and local confirmation of the scalp reference on both the
@@ -1881,6 +1882,28 @@ only for verification. A pair used to compare flanks must verify both.
 Repeat the checks using the same original sources, times, polarities and
 biases after resampling. A disagreement, missing required evidence or
 failed residual check blocks export.
+
+#### Local ECG validation
+
+For an accepted ECG rate change, [read the native position channel](helper_functions/ecg_drift_positions.m)
+over the entire local fit. A turn, missing position or clinical interruption
+rules out a fixed allowance. This applies to rapid changes at the beginning,
+middle or end and to the separate terminal model, including its extra ramp.
+
+- A verified ECG position refit supplies the bias for the matching segment,
+  clinical interval and position.
+- With a scalp clock, try the secondary ECG check only when a local delay
+  or boundary prediction fails. For this fallback and for the optional
+  constant calibration, require held-out predictions from within the probe
+  whose training exclusions cover its entire interval. The predictions
+  must agree within 5 ms and have magnitude at most 25 ms.
+
+[Freeze one bias](helper_functions/score_ecg_drift.m) before resampling.
+Use it for every knot and subtract it once when scoring delivered delays.
+For a terminal witness, add its fixed difference from the reference to
+the reference bias. The reports give the total in `expected_bias_ms`.
+The MAT file retains raw and scored delays. Coverage, polarity, signed
+changes, slopes and the sample map receive no local bias adjustment.
 
 ### 7. Concatenate segments and zero-fill the EDF timeline
 

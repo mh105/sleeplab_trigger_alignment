@@ -162,13 +162,25 @@ function testECGEdgeUsesStablePositionOnBothKnots(testCase)
 [f,w,b] = example();
 f.boundary_errors_sec = [-.005;-.005];
 f.boundary_times_sec = [0;300];
-f.ecg_position.edges = struct('probe',1,'segment',1,'era',1,'code',3,'bias_sec',0);
+f.ecg_probes = struct('probe',1,'segment',1,'era',1,'code',3,'bias_sec',0,'knots',1:2);
 new = refit_ecg_positions(f,w,b);
 verifyEqual(testCase,new.boundary_errors_sec,[0;0],'AbsTol',1e-10)
-p.candidate.segment = 1;
-p.status = "accepted";
-out = label_gap_positions({p},new,[],[],[],[],[]);
-verifyEqual(testCase,out{1}.position_bias_sec,.016,'AbsTol',1e-10)
+verifyEqual(testCase,ecg_drift_bias(new,1),.016,'AbsTol',1e-10)
+end
+
+function testSeparateInteriorAndNestedTerminalExpectations(testCase)
+[f,w,b] = example();
+f.boundary_times_sec = [4200;7200;10800;11100;11700;12000];
+f.boundary_errors_sec = [.005;.005;-.005;-.005;-.005;-.005];
+f.ecg_probes = struct('probe',{2,0},'segment',1,'era',1,'code',{6,3}, ...
+    'bias_sec',0,'knots',{1:2,3:6});
+new = refit_ecg_positions(f,w,b);
+verifyEqual(testCase,new.boundary_errors_sec,zeros(6,1),'AbsTol',1e-10)
+verifyEqual(testCase,ecg_drift_bias(new,2),.006,'AbsTol',1e-10)
+verifyEqual(testCase,ecg_drift_bias(new,0),.016,'AbsTol',1e-10)
+verifyEqual(testCase,ecg_drift_bias(new,1),0)
+f.ecg_probes(2).era = 2;
+verifyError(testCase,@() refit_ecg_positions(f,w,b),'fit_physiology_alignment:LocalDisagreement')
 end
 
 function testSegmentHoldoutUsesCorrectedRows(testCase)

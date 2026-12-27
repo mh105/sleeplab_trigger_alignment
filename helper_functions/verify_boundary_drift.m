@@ -8,7 +8,6 @@ width = probe.width_sec;
 % measurements and the refitted clock. It never alters the observed rate.
 bias = 0;
 if isfield(probe,'position_bias_sec'), bias = probe.position_bias_sec; end
-after.delay_sec = after.delay_sec-bias;
 reverse = probe.edge=="start";
 oriented = zone;
 if reverse
@@ -24,9 +23,7 @@ if width<1
 end
 % Apply the gap limit to the observable portion only. Still require five
 % actual interior matches and coverage near the physical boundary.
-[summary,issue,confirmed] = verify_drift_zone(before,after,oriented,width,true,60);
-confirmed.raw_delay_sec = confirmed.delay_sec+bias;
-summary.expected_bias_ms = repmat(1000*bias,height(summary),1);
+[summary,issue,confirmed] = verify_drift_zone(before,after,oriented,width,true,60,bias);
 if reverse
     summary = summary(end:-1:1,:);
     summary.region = ["head";"interior";"end";"after"];

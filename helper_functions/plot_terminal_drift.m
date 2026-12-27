@@ -55,6 +55,10 @@ if delivered
     q = p.verification;
     used = unique(q.source(q.source~=p.pair));
     note = "Confirmed primary windows";
+    if ismember('reference_bias_sec',q.Properties.VariableNames) && q.reference_bias_sec(1)~=0
+        note = string(sprintf('Confirmed ECG residuals after subtracting %+.2f ms bias', ...
+            1000*q.reference_bias_sec(1)));
+    end
     if ~isempty(used), note = note+"   |   Secondary boundary support from "+strjoin(used,", "); end
     title(ax(3),note,'Interpreter','none')
 end

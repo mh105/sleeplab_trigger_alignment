@@ -474,6 +474,8 @@ if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
     [codes,episodes] = ecg_position_windows(pooled,matched_segments,edf_input, ...
         header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
     position = struct('codes',codes,'episodes',episodes,'widths',range_report.physiology_window_sec);
+    position.local = ecg_drift_positions(probes,terminal,clock,matched_segments,edf_input, ...
+        header_all,signalHeader_all,signalCell_all);
 end
 try
     if isempty(failure)
@@ -538,23 +540,6 @@ if ~isempty(recording_fit) && ~isempty(position)
         writetable(secondary.windows,[recording_base '_secondary_ecg.csv'])
     end
     if ~isempty(info.summary)
-        % A rapid ECG fit has one intercept. Use a frozen bias for that
-        % intercept only if the entire probe has a single native position.
-        for j = 1:numel(recording_fit.zone_probes)
-            k = recording_fit.zone_probes(j);
-            p = probes{k};
-            if ~isfield(p,'edge') || p.pair~="ECG", continue, end
-            s = p.candidate.segment;
-            center = table(s,mean(p.interval_sec),'VariableNames',{'segment','local_sec'});
-            code = ecg_position_windows(center,matched_segments,edf_input,header_all, ...
-                signalHeader_all,signalCell_all,diff(p.interval_sec));
-            if ~isfinite(code), continue, end
-            era = 1;
-            if isfield(recording_fit,'restarts')
-                era = era+sum(clock.start_sec(s)+center.local_sec>=recording_fit.restarts.gap_end_sec);
-            end
-            info.edges(j) = struct('probe',k,'segment',s,'era',era,'code',code,'bias_sec',0);
-        end
         recording_fit.ecg_position = info;
         fprintf('  ECG by position before calibration. Within-position drift difference over usable time %+.2f ms.\n', ...
             1000*info.drift_difference_sec)
@@ -901,10 +886,13 @@ for s = 1:n_segments
             fine = filter_ecg_polarity(fine,polarities(s));
             fine = fine(fine.pair==probe.pair,:);
         end
+        probe.position_bias_sec = ecg_drift_bias(recording_fit,k);
+        probes{k}.position_bias_sec = probe.position_bias_sec;
         if isfield(probe,'edge')
             [summary,issue,local_confirmed] = verify_boundary_drift(probe,fine,zone,correction(s));
         else
-            [summary,issue,local_confirmed] = verify_drift_zone(probe.before,fine,zone,probe.width_sec);
+            [summary,issue,local_confirmed] = verify_drift_zone(probe.before,fine,zone, ...
+                probe.width_sec,false,0,probe.position_bias_sec);
         end
         probes{k}.delivered = fine;
         probes{k}.confirmed = local_confirmed;
@@ -1132,7 +1120,7 @@ if isempty(failure) && ~isempty(terminal)
     predicted = terminal.before;
     predicted.delay_sec = predicted.delay_sec-physiology_delay(q.correction(end),predicted.time_sec);
     [terminal.validation,failure] = verify_terminal_drift(terminal.before,predicted, ...
-        terminal.edges,terminal.width_sec,terminal.pair,terminal.witnesses);
+        terminal.edges,terminal.width_sec,terminal.pair,terminal.witnesses,[],ecg_drift_bias(fit,0));
 end
 q.terminal = terminal;
 if isfield(clock,'auxiliary')

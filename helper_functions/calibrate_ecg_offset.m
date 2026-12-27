@@ -47,6 +47,9 @@ for pair = pairs(priority)
             c.adjustment_ms = c.candidate_ms;
             c.reason = "Applied";
             fit.offset_sec = fit.offset_sec+c.adjustment_ms/1000;
+            if isfield(fit,'boundary_errors_sec')
+                fit.boundary_errors_sec = fit.boundary_errors_sec+c.adjustment_ms/1000;
+            end
         end
     end
     break
@@ -99,13 +102,32 @@ if ~isfinite(bound) || bound>0.015
     reason = "Insufficient ECG holdout margin";
 elseif any(abs(physiology_delay(fit,knots)+delta/1000)>physiology_search_seconds()-0.050)
     reason = "Insufficient search margin";
-elseif isfield(fit,'boundary_errors_sec') && any(abs(fit.boundary_errors_sec+delta/1000)>0.015)
-    reason = "Insufficient drift boundary margin";
-elseif bound+abs(delta)/1000>0.015
-    reason = "Insufficient ECG holdout margin";
-    if isfield(fit,'ecg_position') && ~isfield(fit,'local_holdout_p95_sec')
+else
+    knots_fail = isfield(fit,'boundary_errors_sec') && any(abs(fit.boundary_errors_sec+delta/1000)>.015);
+    if bound+abs(delta)/1000>.015
+        reason = "Insufficient ECG holdout margin";
+    end
+    if fails_local_median(fit,delta/1000)
+        reason = "Insufficient local ECG median margin";
+    end
+    if knots_fail, reason = "Insufficient drift boundary margin"; end
+    if reason~="" && isfield(fit,'ecg_position') && ~isfield(fit,'local_holdout_p95_sec')
         fit.ecg_position = validate_ecg_bias(fit,b(b.pair==source,:),delta/1000);
-        if fit.ecg_position.active, reason = ""; end
+        if fit.ecg_position.active
+            trial = score_ecg_drift(fit,fit.ecg_position.windows,false);
+            if fails_local_median(trial,delta/1000) || ...
+                    (isfield(trial,'boundary_errors_sec') && any(abs(trial.boundary_errors_sec+delta/1000)>.015))
+                fit.ecg_position.active = false;
+                return
+            end
+            fit = trial;
+            reason = "";
+        end
     end
 end
+end
+
+function failed = fails_local_median(fit,delta)
+failed = isfield(fit,'ecg_probes') && isfield(fit.ecg_probes,'raw_median_sec') && ...
+    any(arrayfun(@(p) any(abs(p.raw_median_sec-delta-p.bias_sec)>.010),fit.ecg_probes));
 end

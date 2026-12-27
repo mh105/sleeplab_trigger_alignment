@@ -151,21 +151,11 @@ delta = physiology_delay(proposal,fit.usable_sec)-physiology_delay(fit,fit.usabl
 if any(abs(delta)>.025)
     error('fit_physiology_alignment:ECGPositionRefit','Position refit exceeds the 25 ms correction margin.')
 end
+w.expected_sec(valid) = bias(valid);
 if isfield(fit,'boundary_errors_sec') && ~isempty(fit.boundary_errors_sec)
     t = fit.boundary_times_sec;
     proposal.boundary_errors_sec = fit.boundary_errors_sec+physiology_delay(proposal,t)-physiology_delay(fit,t);
-    if isfield(q,'edges')
-        for j = 1:numel(q.edges)
-            a = q.edges(j);
-            if isempty(a.probe), continue, end
-            use = valid & w.segment==a.segment & w.era==a.era & w.code==a.code;
-            if ~any(use), continue, end
-            q.edges(j).bias_sec = median(bias(use));
-            % Each fast probe contributes two consecutive boundary errors.
-            idx = 2*j-1:2*j;
-            proposal.boundary_errors_sec(idx) = proposal.boundary_errors_sec(idx)+q.edges(j).bias_sec;
-        end
-    end
+    proposal = score_ecg_drift(proposal,w,true);
     if any(abs(proposal.boundary_errors_sec)>.015)
         error('fit_physiology_alignment:LocalDisagreement','Position refit failed the 15 ms drift boundary check.')
     end
@@ -177,7 +167,6 @@ q.refit = true;
 q.active = true;
 q.original_offset_sec = fit.offset_sec;
 q.original_drift = fit.drift_sec_per_sec;
-w.expected_sec(valid) = bias(valid);
 w.withheld_bias_sec = held;
 w.residual_sec = w.delay_sec-physiology_delay(proposal,w.time_sec);
 w.scored_holdout_sec = nan(height(w),1);

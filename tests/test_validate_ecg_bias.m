@@ -50,6 +50,37 @@ verifyEqual(testCase,q2.windows.expected_sec(1:20),q.windows.expected_sec(1:20),
 verifyTrue(testCase,all(isfinite(q2.windows.expected_sec(1:20))))
 end
 
+function testConstantCalibrationUsesHeldOutProbePrediction(testCase)
+[fit,w] = example(-1);
+fit.boundary_errors_sec = [-.005;-.005];
+fit.ecg_probes = struct('probe',1,'segment',1,'era',1,'code',6, ...
+    'interval_sec',[600 1200],'bias_sec',0,'knots',1:2);
+result = calibrate_ecg_offset(fit,w);
+verifyEqual(testCase,result.ecg_calibration.adjustment_ms,-11)
+verifyEqual(testCase,ecg_drift_bias(result,1),.016,'AbsTol',1e-10)
+verifyEqual(testCase,result.boundary_errors_sec,[0;0],'AbsTol',1e-10)
+% No eligible prediction for the indicated interval.
+fit.ecg_probes.interval_sec = [0 600];
+result = calibrate_ecg_offset(fit,w);
+verifyEqual(testCase,result.ecg_calibration.adjustment_ms,0)
+end
+
+function testLocalMedianAloneNeedsPrediction(testCase)
+[fit,w] = example(-1);
+fit.pool.blocks{:,6:10} = -9*ones(height(fit.pool.blocks),5);
+fit.boundary_errors_sec = [-.005;-.005];
+fit.ecg_probes = struct('probe',1,'segment',1,'era',1,'code',6, ...
+    'interval_sec',[600 1200],'bias_sec',0,'knots',1:2,'raw_median_sec',.005);
+result = calibrate_ecg_offset(fit,w);
+verifyTrue(testCase,result.ecg_position.active)
+verifyEqual(testCase,result.ecg_calibration.adjustment_ms,-9)
+verifyEqual(testCase,ecg_drift_bias(result,1),.014,'AbsTol',1e-10)
+verifyEqual(testCase,result.boundary_errors_sec,[0;0],'AbsTol',1e-10)
+fit.ecg_probes.interval_sec = [0 600];
+result = calibrate_ecg_offset(fit,w);
+verifyEqual(testCase,result.ecg_calibration.adjustment_ms,0)
+end
+
 function testWeakOrIrreproducibleEvidenceCannotRescueCalibration(testCase)
 [fit,w] = example(-1);
 for k = 1:10

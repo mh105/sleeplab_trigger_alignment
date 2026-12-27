@@ -1,4 +1,4 @@
-function [summary,issue,confirmed] = verify_terminal_drift(before,after,edges,width_sec,reference,witnesses,original)
+function [summary,issue,confirmed] = verify_terminal_drift(before,after,edges,width_sec,reference,witnesses,original,reference_bias)
 %VERIFY_TERMINAL_DRIFT Verify a sustained rate change and one optional extra ramp.
 % EDGES in segment seconds is [onset, (extra onset, (extra end,)) end].
 % Only the inner boundaries of the extra ramp can use a corroborator.
@@ -6,6 +6,18 @@ function [summary,issue,confirmed] = verify_terminal_drift(before,after,edges,wi
 % ORIGINAL optionally fixes the source of each check to its pre-delivery
 % assignment. No bias or timing parameter is learned from delivered data.
 if nargin<6, witnesses = []; end
+delivery = nargin>=7 && ~isempty(original);
+if delivery
+    % Freeze the pre-delivery reference expectation at both levels. A
+    % witness bias is relative to that reference and is applied once.
+    reference_bias = original.reference_bias_sec(1);
+elseif nargin<8
+    reference_bias = 0;
+end
+assert(isscalar(reference_bias) && isfinite(reference_bias) && abs(reference_bias)<=.025 && ...
+    (reference_bias==0 || string(reference)=="ECG"), ...
+    'verify_terminal_drift:InvalidBias','Expected a frozen ECG reference bias within 25 ms.')
+after.delay_sec = after.delay_sec-reference_bias;
 assert(isvector(edges) && ismember(numel(edges),2:4) && ...
     all(isfinite(edges)) && all(diff(edges)>0), ...
     'verify_terminal_drift:InvalidEdges','Expected two to four increasing times.')
@@ -16,7 +28,7 @@ if numel(edges)>2
     terminal = numel(edges)==3;
     secondary = verify_pair(before,after,edges(2:3),width_sec,reference,0,terminal,2);
     missing = secondary.status=="insufficient evidence";
-    if nargin>=7
+    if delivery
         planned = original(original.level==2,:);
         assert(isequal(secondary.region,planned.region),'verify_terminal_drift:RegionMismatch', ...
             'Pre-delivery and delivered checks must use the same regions.')
@@ -35,7 +47,7 @@ if numel(edges)>2
             bias = witnesses(j).bias_sec;
             assert(pair~=reference && isscalar(bias) && isfinite(bias) && abs(bias)<=.015, ...
                 'verify_terminal_drift:InvalidWitness','Expected another pair with a fixed bias within 15 ms.')
-            if nargin>=7 && any(planned.source(replace)~=pair | planned.bias_sec(replace)~=bias)
+            if delivery && any(planned.source(replace)~=pair | planned.bias_sec(replace)~=bias)
                 continue
             end
             other = verify_pair(before,after,edges(2:3),width_sec,pair,bias,terminal,2);
@@ -46,12 +58,15 @@ if numel(edges)>2
             end
         end
     end
-    if nargin>=7
+    if delivery
         lost = secondary.source~=planned.source & secondary.status=="verified";
         secondary.status(lost) = "insufficient evidence";
     end
     summary = [summary;secondary];
 end
+confirmed.raw_delay_sec = confirmed.delay_sec+reference_bias;
+summary.reference_bias_sec = repmat(reference_bias,height(summary),1);
+summary.expected_bias_ms = 1000*(summary.bias_sec+reference_bias);
 
 issue = [];
 bad = find(summary.status~="verified",1);

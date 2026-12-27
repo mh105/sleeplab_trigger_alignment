@@ -125,6 +125,39 @@ missing = (t>=780 & t<880) | (t>=2060 & t<=2220 & t~=2200);
 a.status(a.pair=="Mastoid" & missing) = "weak";
 end
 
+function testFixedTerminalECGBiasAndRelativeWitness(testCase)
+[a,b,e,w] = sparse_boundaries();
+% ECG supplies the local clock. Mastoid is measured relative to ECG.
+idx = a.pair=="Mastoid";
+a.pair(idx) = "ECG";
+a.pair(~idx) = "Mastoid";
+b.pair = a.pair;
+w.pair = "Mastoid";
+for bias = [-.012 .016]
+    adjusted = b;
+    adjusted.delay_sec = b.delay_sec+bias;
+    [~,issue] = verify_terminal_drift(a,adjusted,e,20,"ECG",w);
+    verifyEqual(testCase,issue.identifier,'verify_terminal_drift:ResidualDelay')
+    plan = verify_terminal_drift(a,adjusted,e,20,"ECG",w,[],bias);
+    [report,issue,confirmed] = verify_terminal_drift(a,adjusted,e,20,"ECG",w,plan);
+    verifyEmpty(testCase,issue)
+    verifyEqual(testCase,report.source,plan.source)
+    verifyTrue(testCase,any(report.source=="Mastoid"))
+    verifyEqual(testCase,report.expected_bias_ms,1000*(bias+w.bias_sec*(report.source=="Mastoid")))
+    verifyEqual(testCase,confirmed.raw_delay_sec,bias*ones(height(confirmed),1))
+    verifyEqual(testCase,confirmed.delay_sec,zeros(height(confirmed),1))
+    % Do not re-estimate the reference or witness bias at delivery.
+    bad = adjusted;
+    bad.delay_sec(idx) = bias+.020;
+    [~,issue] = verify_terminal_drift(a,bad,e,20,"ECG",w,plan);
+    verifyEqual(testCase,issue.identifier,'verify_terminal_drift:ResidualDelay')
+    bad = adjusted;
+    bad.delay_sec(~idx) = bad.delay_sec(~idx)+.020;
+    [~,issue] = verify_terminal_drift(a,bad,e,20,"ECG",w,plan);
+    verifyNotEmpty(testCase,issue)
+end
+end
+
 function [a,b,e,w] = fixture()
 e = [300 900 2100 3000];
 w = struct('pair',"ECG",'bias_sec',.0078);

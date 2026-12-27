@@ -148,7 +148,11 @@ if delivered
     yline(ax,0)
     yline(ax,[-15 15],'--')
     ylabel(ax,'Residual (ms)')
-    title(ax,'Confirmed delays after resampling   |   Dashed lines at ±15 ms')
+    note = "Confirmed delays after resampling";
+    if isfield(probe,'position_bias_sec') && probe.position_bias_sec~=0
+        note = sprintf('Confirmed ECG residuals after subtracting %+.2f ms bias',1000*probe.position_bias_sec);
+    end
+    title(ax,note+"   |   Dashed lines at ±15 ms")
     axes_list(end+1) = ax;
 end
 for ax = axes_list

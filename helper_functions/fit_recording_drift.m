@@ -102,9 +102,31 @@ if nargin>=5 && ~isempty(terminal)
     difference = physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times);
     fit.boundary_times_sec = [fit.boundary_times_sec;origin+times(:)];
     fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
-    if max(abs(difference))>.015
+end
+% One constant expectation per uninterrupted ECG fit. Keep every local
+% slope and the original measured knot differences, including the tail.
+if isfield(clock.position,'local') && ~isempty(clock.position.local)
+    fit.ecg_probes = clock.position.local;
+    for j = 1:numel(fit.ecg_probes)
+        k = fit.ecg_probes(j).probe;
+        if k==0
+            % All terminal knots follow the two per rapid probe.
+            idx = 2*numel(selected)+1:numel(fit.boundary_errors_sec);
+        else
+            i = find(selected==k);
+            idx = 2*i-1:2*i;
+        end
+        fit.ecg_probes(j).knots = idx;
+    end
+    fit = check_ecg_zones(fit,windows,clock,probes,terminal);
+end
+if isfield(fit,'boundary_errors_sec')
+    bad = find(abs(fit.boundary_errors_sec)>.015,1);
+    if ~isempty(bad)
+        label = "Terminal drift";
+        if bad<=2*numel(selected), label = "Zone "+ceil(bad/2); end
         error('fit_physiology_alignment:LocalDisagreement', ...
-            'Terminal drift disagrees with the common correction by more than 15 ms.')
+            '%s disagrees with the common correction by more than 15 ms.',label)
     end
 end
 % Test unresolved small contrasts against the final common clock, including
@@ -133,6 +155,46 @@ end
 function yes = failed_ecg_peak(p)
 yes = p.status=="review" && isfield(p,'retention') && ...
     any(arrayfun(@(q) q.pair=="ECG" && q.peak_only && q.status~="within tolerance",p.retention));
+end
+
+function fit = check_ecg_zones(fit,windows,clock,probes,terminal)
+% Determine the need for a fallback from pre-delivery evidence only.
+% A bias cannot resolve a coverage, polarity or signed change failure.
+needed = false(size(fit.ecg_probes));
+for j = 1:numel(fit.ecg_probes)
+    a = fit.ecg_probes(j);
+    if a.probe==0
+        p = terminal;
+    else
+        p = probes{a.probe};
+    end
+    predicted = p.before;
+    predicted.delay_sec = predicted.delay_sec-physiology_delay(fit, ...
+        clock.start_sec(a.segment)+predicted.time_sec);
+    if a.probe==0
+        [summary,issue] = verify_terminal_drift(p.before,predicted,p.edges,p.width_sec,p.pair,p.witnesses);
+    elseif isfield(p,'edge')
+        duration = diff([clock.start_sec(:);clock.duration_sec]);
+        local = segment_physiology_timing(fit,clock,[zeros(size(duration)) duration]);
+        [summary,issue] = verify_boundary_drift(p,predicted,p.fit.zone,local(a.segment));
+    else
+        [summary,issue] = verify_drift_zone(p.before,predicted,p.fit.zone,p.width_sec);
+    end
+    % A later constant calibration shifts these medians by exactly -delta.
+    fit.ecg_probes(j).raw_median_sec = summary.median_sec;
+    needed(j) = (~isempty(issue) && endsWith(issue.identifier,':ResidualDelay')) || ...
+        any(abs(fit.boundary_errors_sec(a.knots))>.015);
+end
+if fit.reference=="ECG" || ~any(needed), return, end
+if ~isfield(fit,'secondary_ecg')
+    q = validate_secondary_ecg(windows,fit,clock.position,false);
+    if isempty(q), return, end
+else
+    q = fit.secondary_ecg;
+end
+fit.ecg_probes = fit.ecg_probes(needed);
+fit = score_ecg_drift(fit,q.windows,false);
+if any([fit.ecg_probes.bias_sec]~=0), fit.secondary_ecg = q; end
 end
 
 function fit = fit_clock(windows,clock,zones)
@@ -211,10 +273,6 @@ for j = 1:numel(selected)
     difference = physiology_delay(fit,zones(fast(j),1:2))-predicted;
     fit.boundary_times_sec = [fit.boundary_times_sec;zones(fast(j),1:2)'];
     fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
-    if max(abs(difference))>0.015
-        error('fit_physiology_alignment:LocalDisagreement', ...
-            'Zone %d disagrees with the common correction by more than 15 ms.',j)
-    end
 end
 check_ordinary_trends(windows,fit)
 end

@@ -1,4 +1,4 @@
-function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width_sec,terminal,edge_guard_sec)
+function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width_sec,terminal,edge_guard_sec,bias)
 %VERIFY_DRIFT_ZONE Check delivered delays locally without fitting a new line.
 % BEFORE and AFTER contain one segment-local pair. Use the same observation
 % width as fit_drift_zone (seconds). Positive and negative changes receive
@@ -7,6 +7,13 @@ function [summary,failure,confirmed] = verify_drift_zone(before,after,zone,width
 % recording boundary. There is no return to ordinary drift to verify.
 if nargin<5, terminal = false; end
 if nargin<6, edge_guard_sec = 0; end
+% A verified, constant ECG measurement bias cancels from all differences.
+% This includes QRS tables, whose beat times can shift slightly on delivery.
+if nargin<7, bias = 0; end
+assert(isscalar(bias) && isfinite(bias) && abs(bias)<=.025 && ...
+    (bias==0 || ~ismember('pair',before.Properties.VariableNames) || all(before.pair=="ECG")), ...
+    'verify_drift_zone:InvalidBias','Expected a frozen ECG bias within 25 ms.')
+after.delay_sec = after.delay_sec-bias;
 u = zone(1);
 v = zone(2);
 assert(all(isfinite([u v width_sec])) && width_sec>0 && u<v, ...
@@ -61,6 +68,8 @@ for j = 1:numel(t)
     end
 end
 confirmed = after(used,:);
+confirmed.raw_delay_sec = confirmed.delay_sec+bias;
+summary.expected_bias_ms = repmat(1000*bias,height(summary),1);
 
 % Require observations on both sides of each boundary. Keep straddling
 % windows out of the interior and flank estimates, where they could hide

@@ -87,6 +87,35 @@ verifyLessThan(testCase,max(s.p95_abs_sec),.015)
 verifyEqual(testCase,failure.identifier,'verify_drift_zone:ResidualChange')
 end
 
+function testFrozenECGExpectationOnInteriorRapidChanges(testCase)
+for width = [.25 10 20]
+    [before,after,z] = fixture(max(width,1),300,.040);
+    if width>1
+        before.pair = repmat("ECG",height(before),1);
+        after.pair = before.pair;
+    else
+        after.time_sec = after.time_sec+.0002;
+    end
+    for bias = [.012 -.016]
+        after.delay_sec(:) = bias;
+        [~,issue] = verify_drift_zone(before,after,z,width);
+        verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualDelay')
+        [r,issue,ok] = verify_drift_zone(before,after,z,width,false,0,bias);
+        verifyEmpty(testCase,issue)
+        verifyEqual(testCase,r.expected_bias_ms,1000*bias*ones(5,1))
+        verifyEqual(testCase,ok.raw_delay_sec,after.delay_sec)
+        verifyEqual(testCase,ok.delay_sec,zeros(height(ok),1))
+        % A 7 ms missed change still violates the raw flank limit.
+        after.delay_sec = bias+.007*min(1,max(0,(after.time_sec-z(1))/300));
+        [~,issue] = verify_drift_zone(before,after,z,width,false,0,bias);
+        verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualChange')
+    end
+end
+before.pair(:) = "Mastoid";
+verifyError(testCase,@()verify_drift_zone(before,after,z,width,false,0,bias), ...
+    'verify_drift_zone:InvalidBias')
+end
+
 function [before,after,zone] = fixture(spacing,duration,delta)
 zone = [300,300+duration,delta];
 time_sec = (0:spacing:zone(2)+300)';
