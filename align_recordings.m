@@ -448,6 +448,10 @@ catch exception
     failure = exception;
 end
 if ~isempty(recording_fit)
+    if ~isempty(recording_fit.sustained)
+        fprintf('  %d sustained drift changes supported by multiple signals.\n',height(recording_fit.sustained))
+        writetable(recording_fit.sustained,[recording_base '_sustained.csv'])
+    end
     writetable(recording_fit.corroboration,[recording_base '_corroboration.csv'])
     disp(recording_fit.corroboration,false)
     if isfield(recording_fit,'restarts')
@@ -753,7 +757,8 @@ for s = 1:n_segments
         k = recording_fit.zone_probes(j);
         probe = probes{k};
         if probe.candidate.segment~=s, continue, end
-        zone = recording_fit.zones(j,:)-[clock.start_sec(s) clock.start_sec(s) 0];
+        idx = recording_fit.fast_zone_indices(j);
+        zone = recording_fit.zones(idx,:)-[clock.start_sec(s) clock.start_sec(s) 0];
         if probe.width_sec<1
             fine = measure_qrs_delays(matched_segments(s,:),[],edf_input,header_all, ...
                 signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,0,polarities(s));
@@ -803,6 +808,12 @@ if ~isempty(pool_pairs)
     if isempty(failure), failure = issue; end
 end
 if isempty(failure), failure = zone_failure; end
+[delivery.sustained,issue] = verify_sustained_drift(pooled,confirmed,recording_fit);
+if ~isempty(delivery.sustained)
+    writetable(delivery.sustained,[recording_base '_sustained_delivery.csv'])
+    disp(delivery.sustained,false)
+end
+if isempty(failure), failure = issue; end
 [probes,retention_failure] = verify_retained_drift(probes,pooled,recording_fit,confirmed);
 if isempty(failure), failure = retention_failure; end
 [delivered_restarts,restart_failure] = verify_edf_restarts(pooled,recording_fit,confirmed);

@@ -65,6 +65,14 @@ title(layout,heading,'Color',ink,'Interpreter','none','FontSize',15)
 
 delay = nexttile(layout);
 hold(delay,'on')
+if has_fit && isfield(timing,'sustained') && ~isempty(timing.sustained)
+    for k = 1:height(timing.sustained)
+        z = timing.sustained(k,:);
+        xline(delay,z.start_sec/unit,'--',sprintf('Sustained %+.1f ms',z.change_ms), ...
+            'Color',amber,'HandleVisibility','off');
+        xline(delay,z.end_sec/unit,'--','Color',amber,'HandleVisibility','off');
+    end
+end
 delay.Tag = 'recording_delay';
 ylabel(delay,'HD delay (ms)')
 title(delay,'Delay after trigger alignment   |   Positive values mean HD appears late')

@@ -947,6 +947,25 @@ never split a recording or cause padding.
    ordinary intervals for residual trends above 15 ms where supported.
    Local observations never add votes to the recording-wide bins.
 
+#### Sustained changes with a return to the ordinary rate
+
+For continuous triggers a [second scan](helper_functions/detect_sustained_drift.m)
+looks for slower changes that need more than the short scan's 11-minute
+contrast to accumulate. It searches the original measurements within each
+segment and clinical interval, separately from previously accepted ramps.
+It compares a continuous ramp with an abrupt step and a straight line on
+withheld contiguous blocks. Two signals must support the same signed change,
+including at least one scalp comparison. The five overlapping rate estimates
+test consistency through the rise or fall. A position-related change in ECG
+alone cannot establish a sustained ramp.
+
+The accepted increment stays fixed while the ordinary recording-wide drift
+is refitted. The recording figure marks its limits. The `_sustained.csv`
+report gives the timing, witnesses and prediction errors. Step 6
+[checks both witnesses](helper_functions/verify_sustained_drift.m) before,
+inside and after the ramp and writes `_sustained_delivery.csv`. Losing the
+evidence or failing to reproduce the change stops export.
+
 #### Drift that persists to the end of the recording
 
 In continuous mode the pipeline [screens the last uninterrupted clinical

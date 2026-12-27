@@ -1,0 +1,230 @@
+function [zones,report] = detect_sustained_drift(windows,clock,occupied)
+%DETECT_SUSTAINED_DRIFT Find shared, gradual changes on the EDF time axis.
+% Search the original grid independently of the short-contrast detector.
+% Neither the fitted clock nor the ECG position model enters this search.
+% Each accepted zone is [start end extra delay] in seconds. Exclude existing
+% zones and never borrow flanks from another trigger segment or clinical era.
+if nargin<3 || isempty(occupied), occupied = zeros(0,3); end
+cuts = occupied(:,1:2);
+if isfield(clock,'restarts') && ~isempty(clock.restarts)
+    r = clock.restarts;
+    cuts = [cuts;min(r.flat_start_sec,r.gap_start_sec) max(r.flat_end_sec,r.gap_end_sec)];
+end
+good = windows.status=="accepted" & isfinite(windows.delay_sec) & ...
+    windows.time_sec>=clock.usable_sec(1) & windows.time_sec<=clock.usable_sec(2);
+for k = 1:size(cuts,1)
+    good = good & (windows.time_sec<cuts(k,1) | windows.time_sec>cuts(k,2));
+end
+w = windows(good,:);
+part = sum(w.time_sec>=cuts(:,2)',2);
+zones = zeros(0,3);
+report = table();
+groups = unique([w.segment part],'rows');
+[names,priority] = physiology_pairs();
+for g = groups'
+    x = sortrows(w(w.segment==g(1) & part==g(2),:),'time_sec');
+    if numel(unique(x.pair))<2, continue, end
+    % Bound the cost and keep the comparison local even on a very long night.
+    % Fit in minutes and milliseconds, then convert back to EDF seconds.
+    t = x.time_sec/60;
+    candidates = table();
+    for center = ceil((t(1)+15)/30)*30:30:t(end)-15
+        near = abs(t-center)<=120;
+        fits = {};
+        for pair = names(priority)
+            idx = near & x.pair==pair;
+            if nnz(idx)<18, continue, end
+            if ismember('peak_r',x.Properties.VariableNames)
+                s = sign(x.peak_r(idx));
+                if abs(mean(s))<0.8, continue, end
+                idx(idx) = s==sign(sum(s));
+            end
+            f = search(t(idx)-center,1000*x.delay_sec(idx));
+            if ~isempty(f) && background(t(x.pair==pair)-center,1000*x.delay_sec(x.pair==pair),f)
+                f.pair = pair;
+                fits{end+1} = f; %#ok<AGROW>
+            end
+        end
+        c = combine(fits,g(1),center,max(t(1),center-120),min(t(end),center+120));
+        if ~isempty(c) && contradicted(x(near,:),c), continue, end
+        candidates = [candidates;c]; %#ok<AGROW>
+    end
+    if isempty(candidates), continue, end
+    % Several scan centers can see the same change. Prefer the most
+    % symmetric neighborhood, never adding the same delay twice.
+    [~,order] = sort(candidates.center_distance);
+    for i = order'
+        c = candidates(i,:);
+        if any(zones(:,1)<c.end_sec & zones(:,2)>c.start_sec), continue, end
+        zones(end+1,:) = [c.start_sec c.end_sec c.change_ms/1000]; %#ok<AGROW>
+        report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
+    end
+end
+if ~isempty(zones)
+    [zones,order] = sortrows(zones,1);
+    report = report(order,:);
+end
+end
+
+function f = search(t,y)
+f = [];
+if numel(t)<18 || any(diff(t)<=0) || t(1)>-15 || t(end)<15, return, end
+% Skip exact or nearly straight clocks before the more expensive grid fit.
+u = y-median(diff(y)./diff(t))*t;
+if range(u)<4, return, end
+width = min(1,median(diff(t)));
+% A grid over both knots avoids initializing every ramp at a step.
+[mid,len] = ndgrid(-30:2:30,10:2:90);
+a = mid(:)-len(:)/2;
+b = mid(:)+len(:)/2;
+keep = a>=t(5)+5 & b<=t(end-4)-5;
+a = a(keep); b = b(keep);
+if isempty(a), return, end
+steps = -60:width/2:60;
+D = [max(0,min(1,(t-a')./(b-a)')) max(0,min(1,(t-steps)/width+.5))];
+[beta,j,~,step] = profile(t,y,D,numel(a));
+lo = a(j); hi = b(j);
+% Leave room to refit either boundary. Changes near the edge of a scan
+% are tested in the neighboring scan instead. The amplitude threshold is
+% for the whole ramp, independent of the short detector's 8 ms contrast.
+if abs((lo+hi)/2)>22 || abs(beta(3))<4 || ~covered(t,lo,hi), return, end
+pred = beta(1)+t*beta(2)+D(:,j)*beta(3);
+noise = median(abs(y-pred));
+if abs(beta(3))<4*noise || sum(abs(y-pred))>=sum(abs(y-step)), return, end
+
+% Hold out contiguous blocks and their filter padding. Re-estimate both
+% knots and all nuisance coefficients; compare predictions on the same rows.
+block = min(10,max(2,round((hi-lo)/5)));
+fold = floor(t/block);
+test = t>=lo-block & t<hi+block;
+err = nan(numel(t),3);
+curves = pred;
+for k = unique(fold(test))'
+    idx = fold==k;
+    train = t<min(t(idx))-width-.1 | t>max(t(idx))+width+.1;
+    if nnz(train & t<lo)<4 || nnz(train & t>=hi)<4, return, end
+    [c,h,l,s] = profile(t,y,D,numel(a),train);
+    if sign(c(3))~=sign(beta(3)), return, end
+    curves(:,end+1) = c(1)+t*c(2)+D(:,h)*c(3); %#ok<AGROW>
+    err(idx,:) = abs(y(idx)-[curves(idx,end) l(idx) s(idx)]);
+end
+spread = max(range(curves,2));
+mae = mean(err(test,:),1);
+if spread>5 || mae(1)>=min(mae(2:3)), return, end
+f = struct('t',t,'y',y,'a',lo,'b',hi,'amp',beta(3),'slope',beta(2),'spread',spread,'mae',mae);
+end
+
+function ok = background(t,y,f)
+% A quiet interval between two unrelated rises can look like a local
+% deceleration. Require an ordinary rate compatible with the longer record.
+% Compare ten-minute medians within each flank, never across the ramp.
+idx = t<f.a | t>=f.b;
+g = findgroups(floor(t(idx)/10),t(idx)<f.a);
+x = accumarray(g,t(idx),[],@median);
+d = accumarray(g,y(idx),[],@median);
+[i,j] = find(triu((x<f.a)==(x'<f.a),1));
+ordinary = median((d(i)-d(j))./(x(i)-x(j)));
+ok = numel(i)>=3 && abs(ordinary-f.slope)*(f.b-f.a)<=abs(f.amp)/2;
+end
+
+function [beta,j,line,step] = profile(t,y,D,n,train)
+% Project out the ordinary offset and rate once for the entire grid.
+if nargin<5, train = true(size(t)); end
+X = [ones(size(t)) t];
+B = X(train,:);
+z = y(train);
+H = D(train,:);
+P = B\[z H];
+r = z-B*P(:,1);
+R = H-B*P(:,2:end);
+den = sum(R.^2,1);
+dotprod = r'*R;
+gain = dotprod.^2./den;
+gain(den<1e-6) = -Inf;
+[~,j] = max(gain(1:n));
+[~,s] = max(gain(n+1:end)); s = s+n;
+amp = dotprod(j)/den(j);
+beta = [P(:,1)-P(:,1+j)*amp; amp];
+line = X*P(:,1);
+step = line + (D(:,s)-X*P(:,1+s))*dotprod(s)/den(s);
+end
+
+function yes = covered(t,a,b)
+inside = t(t>=a & t<b);
+yes = nnz(t<a)>=5 && nnz(t>=b)>=5 && numel(inside)>=8 && ...
+    max(diff([a;inside;b]))<=(b-a)*.35 && ...
+    a-max(t(t<a))<=10 && min(t(t>=b))-b<=10;
+end
+
+function out = combine(fits,segment,center,left,right)
+out = table();
+for j = 1:numel(fits)-1
+    for k = j+1:numel(fits)
+        x = fits{j}; y = fits{k};
+        % At least one scalp comparison is mandatory. A constant lead bias
+        % is immaterial because each comparison has its own intercept.
+        if x.pair=="ECG", [x,y] = deal(y,x); end
+        if x.pair=="ECG" || sign(x.amp)~=sign(y.amp) || abs(x.amp-y.amp)>3 || ...
+                min(x.b,y.b)-max(x.a,y.a)<0.5*max(x.b-x.a,y.b-y.a)
+            continue
+        end
+        lo = (x.a+y.a)/2; hi = (x.b+y.b)/2;
+        if ~covered(x.t,lo,hi) || ~covered(y.t,lo,hi), continue, end
+        [u,rx] = rates(x,lo,hi);
+        [v,ry] = rates(y,lo,hi);
+        amp = (u+v)/2;
+        % The two measurements can have different gaps. Require every
+        % half-zone rate to be observed, with at least three in each pair.
+        common = mean([rx;ry],1,'omitnan');
+        expected = 1000*amp/(60*(hi-lo));
+        if nnz(isfinite(rx))<3 || nnz(isfinite(ry))<3 || ...
+                ~all(isfinite(common)) || any([rx ry]*sign(amp)<=0) || ...
+                any(common/expected<0.5 | common/expected>2) || abs(amp)<4 || ...
+                abs(u-v)>3 || any([u v]*sign(amp)<=0)
+            continue
+        end
+        % Average the two held-out errors equally, independent of each
+        % signal's number of windows. Each must have improved on its own.
+        mae = (x.mae+y.mae)/2;
+        if mae(1)+max(.15,.08*mae(1))>=min(mae(2:3)), continue, end
+        out = struct2table(struct('segment',segment,'start_sec',60*(center+lo), ...
+            'end_sec',60*(center+hi),'change_ms',amp,'pair',x.pair,'witness',y.pair, ...
+            'left_sec',60*left,'right_sec',60*right,'extra_ppm',expected, ...
+            'line_ms',mae(2),'step_ms',mae(3),'ramp_ms',mae(1), ...
+            'spread_ms',max(x.spread,y.spread),'center_distance',abs(lo+hi)/2));
+        return
+    end
+end
+end
+
+function [amp,r] = rates(f,a,b)
+t = f.t;
+B = [ones(size(t)) t max(0,min(1,(t-a)/(b-a)))];
+c = B\f.y;
+amp = c(3);
+z = drift_zone_rates(t*60,f.y/1000,60*min(1,median(diff(t))), ...
+    [a*60 b*60 amp/1000],c(2)/60000);
+r = z.ppm;
+end
+
+function veto = contradicted(w,c)
+% A third, well-sampled scalp comparison can rule out a spurious change
+% seen in two leads. ECG alone cannot veto scalp timing across a turn.
+veto = false;
+for pair = setdiff(unique(w.pair),[c.pair c.witness "ECG"])'
+    part = w(w.pair==pair,:);
+    if ismember('peak_r',part.Properties.VariableNames) && abs(mean(sign(part.peak_r)))<0.8
+        continue
+    end
+    t = (part.time_sec-c.start_sec)/60;
+    span = (c.end_sec-c.start_sec)/60;
+    if ~covered(t,0,span), continue, end
+    B = [ones(size(t)) t max(0,min(1,t/span))];
+    y = 1000*part.delay_sec;
+    b = B\y;
+    if abs(b(3)-c.change_ms)>max(3,4*median(abs(y-B*b)))
+        veto = true;
+        return
+    end
+end
+end

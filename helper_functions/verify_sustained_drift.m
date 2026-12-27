@@ -1,0 +1,75 @@
+function [report,issue] = verify_sustained_drift(before,confirmed,fit)
+%VERIFY_SUSTAINED_DRIFT Check delivery of each broad change on both witnesses.
+% Use the original regular windows on the elapsed EDF clock. Reproduction
+% error is the delivered delay minus the residual predicted from that same
+% original measurement. This preserves a position-dependent ECG lead bias.
+% No timing or position parameter is estimated from delivered samples.
+report = table();
+issue = [];
+if ~isfield(fit,'sustained') || isempty(fit.sustained), return, end
+keys = {'segment','pair','time_sec'};
+assert(isequal(before(:,keys),confirmed(:,keys)), ...
+    'verify_sustained_drift:WindowMismatch','Expected identical regular window grids.')
+zones = fit.sustained;
+index = repelem((1:height(zones))',2);
+report = zones(index,{'segment','start_sec','end_sec','change_ms','pair'});
+report.pair(2:2:end) = zones.witness;
+report.status = repmat("verified",height(report),1);
+metrics = nan(height(report),9);
+t = before.time_sec;
+tested = before.status=="accepted" & isfinite(before.delay_sec);
+matched = tested & confirmed.status=="accepted" & isfinite(confirmed.delay_sec) & ...
+    isfinite(confirmed.peak_r) & isfinite(before.peak_r) & ...
+    before.peak_r~=0 & sign(confirmed.peak_r)==sign(before.peak_r);
+expected = before.delay_sec-physiology_delay(fit,t);
+err = 1000*(confirmed.delay_sec-expected);
+for k = 1:height(report)
+    z = zones(index(k),:);
+    u = z.start_sec;
+    v = z.end_sec;
+    use = before.segment==z.segment & before.pair==report.pair(k) & ...
+        t>=z.left_sec & t<=z.right_sec;
+    spans = [t<u, t>=u & t<v, t>=v];
+    n = sum(spans & (use & tested),1);
+    keep = spans & (use & matched);
+    count = sum(keep,1);
+    center = nan(1,3);
+    p95 = nan(1,3);
+    for j = find(count)
+        errors = err(keep(:,j));
+        center(j) = median(errors);
+        values = sort(abs(errors));
+        p95(j) = values(ceil(.95*count(j)));
+    end
+    change = center(3)-center(1);
+    metrics(k,:) = [n count max(p95) max(abs(center)) change];
+    inside = t(keep(:,2));
+    % A long flank must not compensate for a missing interior or witness.
+    % Preserve 80% of the original minima (5, 8, 5) and the detector's
+    % requirement for evidence within ten minutes of each boundary.
+    if any(count<.8*max(n,[5 8 5])) || max(diff([u;inside;v]))>.45*(v-u) || ...
+            ~any(keep(:,1) & t>=u-600) || ~any(keep(:,3) & t<=v+600)
+        report.status(k) = "insufficient evidence";
+        id = 'InsufficientEvidence';
+    % A missing small ramp can stay inside the ordinary 15 ms tolerance.
+    % Check its signed increment independently of the overall offset.
+    elseif abs(change)>min(5,abs(z.change_ms)/2)
+        report.status(k) = "residual change";
+        id = 'ResidualChange';
+    elseif any(~isfinite(center)) || any(p95>15) || any(abs(center)>5)
+        report.status(k) = "reproduction error";
+        id = 'ResidualDelay';
+    else
+        continue
+    end
+    if isempty(issue)
+        issue = MException(['verify_sustained_drift:' id], ...
+            'Sustained drift %.1f to %.1f EDF s, %s delivery failed (%s).', ...
+            u,v,report.pair(k),report.status(k));
+    end
+end
+report = [report array2table(metrics,'VariableNames', ...
+    {'tested_before','tested_inside','tested_after','matched_before','matched_inside', ...
+    'matched_after','max_p95_ms','max_abs_median_ms','flank_error_ms'})];
+if ~isempty(issue) && nargout<2, throw(issue), end
+end

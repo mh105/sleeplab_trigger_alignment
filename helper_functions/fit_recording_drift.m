@@ -49,11 +49,26 @@ if isfield(clock,'restarts') && ~isempty(clock.restarts)
         'fit_physiology_alignment:InvalidRestart', ...
         'A clinical restart must lie inside one continuous trigger segment or separate two adjacent ones.')
 end
+% A slow change can accumulate over many trigger intervals without ever
+% producing the short, large contrast used to launch the fast probes.
+% Only search continuous recordings with no overlap with those probes.
+sustained = table();
+fast = 1:numel(selected);
+if nargin>=4 && trigger_mode=="continuous"
+    [broad,sustained] = detect_sustained_drift(windows,clock,zones);
+    if ~isempty(broad)
+        [zones,order] = sortrows([zones;broad],1);
+        [~,fast] = ismember(fast,order);
+        disp(sustained)
+    end
+end
 fit = fit_clock(windows,clock,zones);
 if ~isempty(zones)
-    fit = reconcile_zones(fit,windows,clock,probes,selected,zones);
+    fit = reconcile_zones(fit,windows,clock,probes,selected,zones,fast);
 end
+fit.sustained = sustained;
 fit.zone_probes = selected;
+fit.fast_zone_indices = fast;
 if nargin>=4, fit.trigger_mode = string(trigger_mode); end
 if nargin>=5 && ~isempty(terminal)
     times = terminal.edges;
@@ -107,7 +122,7 @@ if any(~active)
 end
 end
 
-function fit = reconcile_zones(fit,windows,clock,probes,selected,zones)
+function fit = reconcile_zones(fit,windows,clock,probes,selected,zones,fast)
 % Hold the independently validated knots fixed. Alternate between the
 % ordinary slope from the ten bins and robust changes between flanks with
 % that slope removed. Dense beats estimate increments, never bin weights.
@@ -115,6 +130,7 @@ for pass = 1:5
     if isempty(selected), break, end
     previous = zones(:,3);
     for j = 1:numel(selected)
+        idx = fast(j);
         p = probes{selected(j)};
         w = p.before(p.before.status=="accepted",:);
         u = p.fit.zone(1);
@@ -122,12 +138,12 @@ for pass = 1:5
         % A neighboring zone may also lie inside this probe. Subtract its
         % contribution using the previous pass, independent of update order.
         other = fit;
-        other.zones(j,:) = [];
+        other.zones(idx,:) = [];
         t = clock.start_sec(p.candidate.segment)+w.time_sec;
         residual = w.delay_sec-physiology_delay(other,t);
         half = p.width_sec/2;
-        zones(j,3) = median(residual(w.time_sec>v+half)) - median(residual(w.time_sec<u-half));
-        if abs(zones(j,3)-p.fit.zone(3))>0.005 || sign(zones(j,3))~=sign(p.fit.zone(3))
+        zones(idx,3) = median(residual(w.time_sec>v+half)) - median(residual(w.time_sec<u-half));
+        if abs(zones(idx,3)-p.fit.zone(3))>0.005 || sign(zones(idx,3))~=sign(p.fit.zone(3))
             error('fit_physiology_alignment:InconsistentRate', ...
                 'The common drift changes zone %d by more than 5 ms or reverses its sign.',j)
         end
@@ -145,7 +161,7 @@ for j = 1:numel(selected)
     p = probes{selected(j)};
     knots = p.fit.zone(1:2);
     predicted = p.fit.baseline(1)+p.fit.baseline(2)*knots+[0 p.fit.zone(3)];
-    difference = physiology_delay(fit,zones(j,1:2))-predicted;
+    difference = physiology_delay(fit,zones(fast(j),1:2))-predicted;
     fit.boundary_errors_sec = [fit.boundary_errors_sec;difference(:)];
     if max(abs(difference))>0.015
         error('fit_physiology_alignment:LocalDisagreement', ...
