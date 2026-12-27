@@ -33,22 +33,43 @@ for k = 1:height(report)
     n = sum(spans & (use & tested),1);
     keep = spans & (use & matched);
     count = sum(keep,1);
+    inside = t(keep(:,2));
+    % A long plateau cannot replace missing observations inside the ramp.
+    covered = max(diff([u;inside;v]))<=.45*(v-u) && any(keep(:,3) & t<=v+600);
+    if u==0
+        % There is no prior flank at the first trigger. Keep the original
+        % before/inside/after counts in the report, but test each half
+        % separately. The recording edge can cost the first window.
+        half = spans(:,2) & [t<v/2 t>=v/2];
+        halves = half & (use & matched);
+        eligible = use & tested & ~(confirmed.status=="edge" & t<=120);
+        early = keep(:,2) & t<v/3;
+        late = keep(:,2) & t>=2*v/3;
+        covered = covered && all(count>=.8*max(n,[0 8 5])) && ...
+            all(sum(halves,1)>=max(3,.8*sum(half & eligible,1))) && ...
+            nnz(early)>=2 && nnz(late)>=2 && any(early & t<=600) && any(late & t>=v-600);
+        keep = [halves keep(:,3)];
+    else
+        covered = covered && all(count>=.8*max(n,[5 8 5])) && any(keep(:,1) & t>=u-600);
+    end
     center = nan(1,3);
     p95 = nan(1,3);
-    for j = find(count)
+    for j = find(any(keep,1))
         errors = err(keep(:,j));
         center(j) = median(errors);
         values = sort(abs(errors));
-        p95(j) = values(ceil(.95*count(j)));
+        p95(j) = values(ceil(.95*numel(errors)));
     end
     change = center(3)-center(1);
+    if u==0 && covered
+        % An omitted ramp can end with a correct plateau after a step.
+        % Compare the first third with both the last third and plateau.
+        changes = [median(err(late)) center(3)]-median(err(early));
+        [~,worst] = max(abs(changes));
+        change = changes(worst);
+    end
     metrics(k,:) = [n count max(p95) max(abs(center)) change];
-    inside = t(keep(:,2));
-    % A long flank must not compensate for a missing interior or witness.
-    % Preserve 80% of the original minima (5, 8, 5) and the detector's
-    % requirement for evidence within ten minutes of each boundary.
-    if any(count<.8*max(n,[5 8 5])) || max(diff([u;inside;v]))>.45*(v-u) || ...
-            ~any(keep(:,1) & t>=u-600) || ~any(keep(:,3) & t<=v+600)
+    if ~covered
         report.status(k) = "insufficient evidence";
         id = 'InsufficientEvidence';
     % A missing small ramp can stay inside the ordinary 15 ms tolerance.

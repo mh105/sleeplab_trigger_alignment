@@ -960,21 +960,49 @@ including at least one scalp comparison. The five overlapping rate estimates
 test consistency through the rise or fall. A position-related change in ECG
 alone cannot establish a sustained ramp.
 
-The provisional search spans 10–90 minutes on a two-minute grid. Each
-signal needs five measurements on each flank and eight inside, a change
-of at least 4 ms and at least four times its median absolute residual.
+For an interior change, the provisional search spans 10–90 minutes on a
+two-minute grid. Each signal needs five measurements on each flank and
+eight inside. Its change must reach at least 4 ms and at least four
+times its median absolute residual.
 The fitted intervals must overlap by at least half the longer duration,
 with signed increments agreeing within 3 ms. The mean rate in each
 overlapping interval must fall between half and twice the fitted extra
 rate, in the same direction. Withheld predictions must beat both simpler
 models for each signal and stay within a 5 ms spread across refits.
 
-The accepted increment stays fixed while the ordinary recording-wide drift
-is refitted. The recording figure marks its limits. The `_sustained.csv`
+**Changes underway at the first matched trigger.** The rapid detector
+tests two short medians about 11 minutes apart. A slow change can stay
+below its 8 ms contrast even when it accumulates appreciable delay over
+an hour. The interior search needs a prior flank, which is unavailable
+at time zero. An additional search therefore anchors the start at the
+first matched trigger and estimates only the change observed from there.
+It cannot determine when the physical change began before that trigger.
+
+- Search only when the usable interval includes time zero. Use at most
+  the first 150 minutes of the first uninterrupted segment, stopping
+  before any previously accepted zone. Never re-anchor at a later usable
+  boundary or after a disconnect.
+- Search for the return to ordinary drift at minutes 10–90 in one-minute
+  increments. Each supporting signal needs a measurement in the first
+  two minutes, coverage in the first and last thirds of the ramp, and
+  subsequent evidence spanning at least 20 minutes or half the ramp
+  duration, whichever is longer. Withhold contiguous blocks and reject
+  endpoint changes over 5 minutes or a quarter of the ramp duration,
+  whichever is larger.
+- Keep the 4 ms minimum, rate-consistency tests, held-out comparisons
+  and two-signal requirement. Prefer two scalp comparisons when available.
+  ECG can corroborate a scalp comparison.
+
+The recording-wide refit estimates the initial offset and ordinary slope
+with all verified increments held fixed. The recording figure marks the
+limits of each change. The `_sustained.csv`
 report gives the timing, witnesses and prediction errors. Step 6
 [checks both witnesses](helper_functions/verify_sustained_drift.m) before,
-inside and after the ramp and writes `_sustained_delivery.csv`. Losing the
-evidence or failing to reproduce the change stops export.
+inside and after the ramp and writes `_sustained_delivery.csv`. For a
+change starting at zero, the pre-ramp counts are zero. Step 6 checks
+coverage in both halves and compares reproduction errors in the first
+third with both the last third and the following ordinary interval.
+Losing the evidence or failing to reproduce the change stops export.
 
 #### Drift that persists to the end of the recording
 

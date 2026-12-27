@@ -20,7 +20,6 @@ part = sum(w.time_sec>=cuts(:,2)',2);
 zones = zeros(0,3);
 report = table();
 groups = unique([w.segment part],'rows');
-[names,priority] = physiology_pairs();
 for g = groups'
     x = sortrows(w(w.segment==g(1) & part==g(2),:),'time_sec');
     if numel(unique(x.pair))<2, continue, end
@@ -30,34 +29,31 @@ for g = groups'
     candidates = table();
     for center = ceil((t(1)+15)/30)*30:30:t(end)-15
         near = abs(t-center)<=120;
-        fits = {};
-        for pair = names(priority)
-            idx = near & x.pair==pair;
-            if nnz(idx)<18, continue, end
-            if ismember('peak_r',x.Properties.VariableNames)
-                s = sign(x.peak_r(idx));
-                if abs(mean(s))<0.8, continue, end
-                idx(idx) = s==sign(sum(s));
-            end
-            f = search(t(idx)-center,1000*x.delay_sec(idx));
-            if ~isempty(f) && background(t(x.pair==pair)-center,1000*x.delay_sec(x.pair==pair),f)
-                f.pair = pair;
-                fits{end+1} = f; %#ok<AGROW>
-            end
-        end
-        c = combine(fits,g(1),center,max(t(1),center-120),min(t(end),center+120));
-        if ~isempty(c) && contradicted(x(near,:),c), continue, end
+        c = candidate(x,near,center,max(t(1),center-120),min(t(end),center+120),false);
         candidates = [candidates;c]; %#ok<AGROW>
     end
-    if isempty(candidates), continue, end
     % Several scan centers can see the same change. Prefer the most
     % symmetric neighborhood, never adding the same delay twice.
-    [~,order] = sort(candidates.center_distance);
+    order = [];
+    if ~isempty(candidates), [~,order] = sort(candidates.center_distance); end
     for i = order'
         c = candidates(i,:);
         if any(zones(:,1)<c.end_sec & zones(:,2)>c.start_sec), continue, end
         zones(end+1,:) = [c.start_sec c.end_sec c.change_ms/1000]; %#ok<AGROW>
         report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
+    end
+    % Only the first matched trigger is a known left boundary. Never move
+    % this anchor to a later segment, usable range or clinical restart.
+    % Give an observed interior onset priority. Its rise cannot serve as
+    % the ordinary post-ramp rate for an earlier change.
+    if g(1)==1 && g(2)==0 && clock.usable_sec(1)==0
+        right = min([150;t(end);zones(:,1)/60]);
+        first = x(t<=right,:);
+        c = candidate(first,true(height(first),1),0,0,right,true);
+        if ~isempty(c)
+            zones(end+1,:) = [0 c.end_sec c.change_ms/1000]; %#ok<AGROW>
+            report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
+        end
     end
 end
 if ~isempty(zones)
@@ -66,34 +62,80 @@ if ~isempty(zones)
 end
 end
 
-function f = search(t,y)
+function c = candidate(x,near,center,left,right,initial)
+[names,priority] = physiology_pairs();
+if initial
+    % With no preceding flank, give two scalp measurements precedence
+    % over an ECG peak which may move with a change of position.
+    priority = [priority(names(priority)~="ECG") priority(names(priority)=="ECG")];
+end
+t = x.time_sec/60-center;
+fits = {};
+for pair = names(priority)
+    idx = near & x.pair==pair;
+    if nnz(idx)<18, continue, end
+    if ismember('peak_r',x.Properties.VariableNames)
+        s = sign(x.peak_r(idx));
+        if abs(mean(s))<0.8, continue, end
+        idx(idx) = s==sign(sum(s));
+    end
+    f = search(t(idx),1000*x.delay_sec(idx),initial);
+    if ~isempty(f) && background(t(x.pair==pair),1000*x.delay_sec(x.pair==pair),f)
+        f.pair = pair;
+        fits{end+1} = f; %#ok<AGROW>
+    end
+end
+c = table();
+if numel(fits)<2, return, end
+c = combine(fits,x.segment(1),center,left,right,initial);
+if ~isempty(c) && contradicted(x(near,:),c,initial), c = table(); end
+end
+
+function f = search(t,y,initial)
 f = [];
-if numel(t)<18 || any(diff(t)<=0) || t(1)>-15 || t(end)<15, return, end
-% Skip exact or nearly straight clocks before the more expensive grid fit.
-u = y-median(diff(y)./diff(t))*t;
-if range(u)<4, return, end
+if numel(t)<18 || any(diff(t)<=0), return, end
+if initial
+    if t(1)>2, return, end
+elseif t(1)>-15 || t(end)<15
+    return
+end
+% Only pre-screen the two-knot search. At the start the ramp can occupy
+% most of the observations, which biases a preliminary median slope.
+if ~initial
+    u = y-median(diff(y)./diff(t))*t;
+    if range(u)<4, return, end
+end
 width = min(1,median(diff(t)));
-% A grid over both knots avoids initializing every ramp at a step.
-[mid,len] = ndgrid(-30:2:30,10:2:90);
-a = mid(:)-len(:)/2;
-b = mid(:)+len(:)/2;
-keep = a>=t(5)+5 & b<=t(end-4)-5;
+if initial
+    % The change may already be in progress. Estimate only its observed
+    % portion. Require at least 20 minutes and half a ramp of later data.
+    b = (10:90)';
+    a = zeros(size(b));
+    keep = b<=t(end-4)-5 & b+max(20,b/2)<=t(end);
+    steps = 1:width/2:t(end)-1;
+else
+    % A grid over both knots avoids initializing every ramp at a step.
+    [mid,len] = ndgrid(-30:2:30,10:2:90);
+    a = mid(:)-len(:)/2;
+    b = mid(:)+len(:)/2;
+    keep = a>=t(5)+5 & b<=t(end-4)-5;
+    steps = -60:width/2:60;
+end
 a = a(keep); b = b(keep);
 if isempty(a), return, end
-steps = -60:width/2:60;
 D = [max(0,min(1,(t-a')./(b-a)')) max(0,min(1,(t-steps)/width+.5))];
 [beta,j,~,step] = profile(t,y,D,numel(a));
 lo = a(j); hi = b(j);
 % Leave room to refit either boundary. Changes near the edge of a scan
 % are tested in the neighboring scan instead. The amplitude threshold is
 % for the whole ramp, independent of the short detector's 8 ms contrast.
-if abs((lo+hi)/2)>22 || abs(beta(3))<4 || ~covered(t,lo,hi), return, end
+if (~initial && abs((lo+hi)/2)>22) || abs(beta(3))<4 || ~covered(t,lo,hi,initial), return, end
 pred = beta(1)+t*beta(2)+D(:,j)*beta(3);
 noise = median(abs(y-pred));
 if abs(beta(3))<4*noise || sum(abs(y-pred))>=sum(abs(y-step)), return, end
 
-% Hold out contiguous blocks and their filter padding. Re-estimate both
-% knots and all nuisance coefficients; compare predictions on the same rows.
+% Hold out contiguous blocks and their filter padding. Re-estimate the
+% free knots and all nuisance coefficients on the same training rows.
 block = min(10,max(2,round((hi-lo)/5)));
 fold = floor(t/block);
 test = t>=lo-block & t<hi+block;
@@ -102,9 +144,15 @@ curves = pred;
 for k = unique(fold(test))'
     idx = fold==k;
     train = t<min(t(idx))-width-.1 | t>max(t(idx))+width+.1;
-    if nnz(train & t<lo)<4 || nnz(train & t>=hi)<4, return, end
+    if nnz(train & t>=hi)<4, return, end
+    if initial
+        if nnz(train & t<hi)<5, return, end
+    elseif nnz(train & t<lo)<4
+        return
+    end
     [c,h,l,s] = profile(t,y,D,numel(a),train);
     if sign(c(3))~=sign(beta(3)), return, end
+    if initial && abs(b(h)-hi)>max(5,hi/4), return, end
     curves(:,end+1) = c(1)+t*c(2)+D(:,h)*c(3); %#ok<AGROW>
     err(idx,:) = abs(y(idx)-[curves(idx,end) l(idx) s(idx)]);
 end
@@ -149,14 +197,19 @@ line = X*P(:,1);
 step = line + (D(:,s)-X*P(:,1+s))*dotprod(s)/den(s);
 end
 
-function yes = covered(t,a,b)
+function yes = covered(t,a,b,initial)
 inside = t(t>=a & t<b);
-yes = nnz(t<a)>=5 && nnz(t>=b)>=5 && numel(inside)>=8 && ...
-    max(diff([a;inside;b]))<=(b-a)*.35 && ...
-    a-max(t(t<a))<=10 && min(t(t>=b))-b<=10;
+yes = nnz(t>=b)>=5 && numel(inside)>=8 && ...
+    max(diff([a;inside;b]))<=(b-a)*.35 && min(t(t>=b))-b<=10;
+if initial
+    yes = yes && min(inside)-a<=2 && nnz(inside<a+(b-a)/3)>=2 && ...
+        nnz(inside>=b-(b-a)/3)>=2 && b-max(inside)<=10;
+else
+    yes = yes && nnz(t<a)>=5 && a-max(t(t<a))<=10;
+end
 end
 
-function out = combine(fits,segment,center,left,right)
+function out = combine(fits,segment,center,left,right,initial)
 out = table();
 for j = 1:numel(fits)-1
     for k = j+1:numel(fits)
@@ -169,7 +222,7 @@ for j = 1:numel(fits)-1
             continue
         end
         lo = (x.a+y.a)/2; hi = (x.b+y.b)/2;
-        if ~covered(x.t,lo,hi) || ~covered(y.t,lo,hi), continue, end
+        if ~covered(x.t,lo,hi,initial) || ~covered(y.t,lo,hi,initial), continue, end
         [u,rx] = rates(x,lo,hi);
         [v,ry] = rates(y,lo,hi);
         amp = (u+v)/2;
@@ -207,7 +260,7 @@ z = drift_zone_rates(t*60,f.y/1000,60*min(1,median(diff(t))), ...
 r = z.ppm;
 end
 
-function veto = contradicted(w,c)
+function veto = contradicted(w,c,initial)
 % A third, well-sampled scalp comparison can rule out a spurious change
 % seen in two leads. ECG alone cannot veto scalp timing across a turn.
 veto = false;
@@ -218,7 +271,7 @@ for pair = setdiff(unique(w.pair),[c.pair c.witness "ECG"])'
     end
     t = (part.time_sec-c.start_sec)/60;
     span = (c.end_sec-c.start_sec)/60;
-    if ~covered(t,0,span), continue, end
+    if ~covered(t,0,span,initial), continue, end
     B = [ones(size(t)) t max(0,min(1,t/span))];
     y = 1000*part.delay_sec;
     b = B\y;
