@@ -335,144 +335,12 @@ writetable(pooled,[recording_base '_windows.csv'])
 recording_fit = [];
 regions = table();
 ecg_checks = table();
-failure = [];
-% A sustained rate change generates many apparent local contrasts. Resolve
-% it once, then screen the remaining lags for distinct temporary changes.
-terminal = [];
-screen = pooled;
-if trigger_mode=="continuous" && clock.usable_sec(2)==clock.duration_sec
-    s = n_segments;
-    limits = clinical_interval(usable_intervals(s,:),clock,s,clock.duration_sec);
-    proposal = detect_terminal_drift(measurements{s},limits,polarities(s));
-    if ~isempty(proposal)
-        fprintf('  Testing sustained %s drift through recording end near %.2f min in segment %d.\n', ...
-            proposal.pair,proposal.clock.zones(1)/60,s)
-        measure = @(width) filter_eog_polarity(measure_physiology_lags(matched_segments(s,:),eeg_input, ...
-            edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[], ...
-            proposal.interval_sec,width),clock.eog_polarity(s,:));
-        [terminal,failure] = refine_terminal_drift(proposal,measure(10),measure(20),polarities(s));
-        if ~isempty(terminal)
-            terminal.segment = s;
-            report_terminal(terminal)
-            if isempty(failure)
-                inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',terminal.zones);
-                last = screen.segment==s;
-                screen.delay_sec(last) = screen.delay_sec(last)-physiology_delay(inc,screen.local_sec(last));
-            end
-        end
-        clear measure
-    end
-end
-probes = {};
-% A rapid change at a true recording edge has only one ordinary flank.
-% Measure a short neighborhood directly, since the regular grid can miss
-% the entire change. The separate terminal fit always takes precedence.
-interior = usable_intervals;
-if trigger_mode=="continuous" && isempty(failure)
-    if ~isempty(terminal), interior(end,2) = min(interior(end,2),terminal.edges(1)); end
-    for edge = ["start" "end"]
-        if edge=="start"
-            if clock.usable_sec(1)~=0, continue, end
-            s = 1;
-            anchor = 0;
-        else
-            if ~isempty(terminal) || clock.usable_sec(2)~=clock.duration_sec, continue, end
-            s = n_segments;
-            anchor = clock.duration_sec;
-        end
-        limits = clinical_interval(interior(s,:),clock,s,anchor);
-        if diff(limits)<300, continue, end
-        % Use at most 16 minutes from this uninterrupted edge.
-        center = limits(1)+480;
-        if edge=="end", center = limits(2)-480; end
-        candidate = table(s,center,edge,'VariableNames',{'segment','center_sec','edge'});
-        p = refine_drift_zone(candidate,limits,polarities(s), ...
-            matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
-            signalCell_all,channel_overrides,clock.eog_polarity(s,:));
-        if isempty(p), continue, end
-        probes{end+1} = p; %#ok<AGROW>
-        z = p.fit.zone;
-        fprintf('  Rapid %s drift, %s: %.2f to %.2f s, %+.2f ms (%s). %s\n', ...
-            edge,p.pair,z(1),z(2),1000*z(3),p.status,p.reason)
-        if p.status~="accepted", continue, end
-        inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',z);
-        rows = screen.segment==s;
-        screen.delay_sec(rows) = screen.delay_sec(rows)-physiology_delay(inc,screen.local_sec(rows));
-        if edge=="start"
-            interior(s,1) = z(2);
-        else
-            interior(s,2) = z(1);
-        end
-    end
-end
-candidates = detect_drift_zones(screen,polarities,restarts);
-while ~isempty(candidates) && isempty(failure)
-    % Probe all modalities together for one signed change. Candidate times
-    % are pooled, but signal extraction is always local to a true segment.
-    s = candidates.segment(1);
-    % Do not merge candidate groups or remeasure across a clinical outage.
-    limits = clinical_interval(interior(s,:),clock,s,candidates.center_sec(1));
-    if candidates.center_sec(1)<clock.start_sec(s)+limits(1) || ...
-            candidates.center_sec(1)>=clock.start_sec(s)+limits(2)
-        failure = MException('fit_physiology_alignment:UnresolvedChange', ...
-            'Additional timing contrast inside a corrected boundary at %.2f s.',candidates.center_sec(1));
-        break
-    end
-    same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
-        sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1)) & ...
-        candidates.center_sec<=clock.start_sec(s)+limits(2);
-    group = candidates(same,:);
-    candidates(same,:) = [];
-    [~,best] = max(abs(group.contrast_sec));
-    candidate = group(best,:);
-    candidate.center_sec = candidate.center_sec-clock.start_sec(s);
-    fprintf('  Refining %s contrast %+.2f ms near EDF %.2f min in segment %d.\n', ...
-        candidate.pair,1000*candidate.contrast_sec,group.center_sec(best)/60,s)
-    probe = refine_drift_zone(candidate,limits,polarities(s), ...
-        matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
-        signalCell_all,channel_overrides,clock.eog_polarity(s,:));
-    probe.clinical_interval_sec = limits;
-    % If this group needs the common-clock fallback, check every proposing
-    % signal at its own center, including proposals merged during refinement.
-    group.center_sec = group.center_sec-clock.start_sec(s);
-    probe.contrasts = group;
-    probes{end+1} = probe; %#ok<AGROW>
-    fprintf('  %s (%s), %.2f s observations. %s\n',probe.pair,probe.status, ...
-        probe.width_sec,probe.reason)
-    turns = probe.context.transitions;
-    for j = 1:height(turns)
-        fprintf('  Position %g to %g at segment %.2f min.', ...
-            turns.from_code(j),turns.to_code(j),turns.time_sec(j)/60)
-        if abs(turns.time_sec(j)-candidate.center_sec)<=180
-            fprintf(' QRS templates (%d/%d beats)',turns.n_before(j),turns.n_after(j))
-            if isfinite(turns.edf_r(j)) && isfinite(turns.hd_r(j))
-                fprintf(' EDF r=%.3f, HD r=%.3f.',turns.edf_r(j),turns.hd_r(j))
-            else
-                fprintf(' unavailable.')
-            end
-            if turns.advisory(j)
-                fprintf(' WARNING: QRS shape changed near a position change. Advisory only.')
-            end
-        end
-        fprintf('\n')
-    end
-    rates = probe.fit.rates;
-    if ~isempty(rates)
-        fprintf('  Extra rates (ppm) [%+.1f %+.1f %+.1f %+.1f %+.1f], %s.\n', ...
-            rates.ppm,rates.status)
-    end
-    if probe.status=="accepted"
-        if isempty(probe.corroborating_pairs)
-            fprintf('  Only %s resolves this rate change.\n',probe.pair)
-        else
-            fprintf('  Corroborated by %s.\n',strjoin(probe.corroborating_pairs,', '))
-        end
-        z = probe.fit.zone;
-        fprintf(['  Local zone %.2f to %.2f s, extra %+.2f ms. Prediction spread %.2f ms. ' ...
-            'Held-out MAE (ramp, step, line) %.2f, %.2f, %.2f ms.\n'], ...
-            z(1),z(2),1000*z(3),1000*probe.fit.spread_sec,1000*probe.fit.cv_mae_sec)
-    end
-end
+% Repeat on uncovered intervals whenever a validated rate change is added.
+% The callback is temporary. Never save native waveforms with a timing fit.
+scan = @(prior,last,occupied) scan_drift_probes(prior,last,occupied,pooled,clock, ...
+    trigger_mode,measurements,usable_intervals,matched_segments,eeg_input,edf_input, ...
+    header_all,signalHeader_all,signalCell_all,channel_overrides);
+[probes,terminal,failure] = scan({},[],zeros(0,3));
 original_probes = probes;
 % Read native positions on the original grid. Only a failed secondary
 % ECG check can use these labels during ordinary clock selection.
@@ -481,7 +349,7 @@ if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
     [codes,episodes] = ecg_position_windows(pooled,matched_segments,edf_input, ...
         header_all,signalHeader_all,signalCell_all,range_report.physiology_window_sec);
     position = struct('codes',codes,'episodes',episodes,'widths',range_report.physiology_window_sec);
-    position.local = ecg_drift_positions(probes,terminal,clock,matched_segments,edf_input, ...
+    position.locate = @(p,last) ecg_drift_positions(p,last,clock,matched_segments,edf_input, ...
         header_all,signalHeader_all,signalCell_all);
     % Only an unresolved secondary ECG conflict needs this waveform pass.
     % The callback is temporary. Neither the fit nor the saved clock owns it.
@@ -493,8 +361,8 @@ if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
 end
 try
     if isempty(failure)
-        [recording_fit,probes,failure,restart_checks] = ...
-            fit_recording_drift(pooled,clock,probes,trigger_mode,terminal,position);
+        [recording_fit,probes,failure,restart_checks,terminal,original_probes] = ...
+            fit_recording_drift(pooled,clock,probes,trigger_mode,terminal,position,scan);
         if isempty(failure) && ~isempty(wide)
             r = recording_fit.restarts;
             recording_fit.restarts.total_shift_sec = r.coarse_sec+r.shift_sec;
@@ -511,7 +379,8 @@ catch exception
     end
     failure = exception;
 end
-if isstruct(position), position = rmfield(position,'collect'); end
+clear scan
+if isstruct(position), position = rmfield(position,{'collect','locate'}); end
 if ~isempty(recording_fit)
     if ~isempty(recording_fit.sustained)
         fprintf('  %d sustained drift changes supported by multiple signals.\n',height(recording_fit.sustained))
@@ -1093,6 +962,179 @@ for j=1:height(report)
     row = [report(j,:) auxiliary(j,{'pulse_sec','pulse_error_sec'})];
     h = plot_auxiliary_alignment(row,windows,fit,confirmed);
     cleanup{j} = save_and_track_alignment_figure(h,directory,subject,4,sprintf('3_auxiliary%02d',j));
+end
+end
+
+function [probes,terminal,failure] = scan_drift_probes(probes,terminal,occupied,pooled,clock, ...
+        trigger_mode,measurements,usable_intervals,matched_segments,eeg_input,edf_input, ...
+        header_all,signalHeader_all,signalCell_all,channel_overrides)
+failure = [];
+polarities = clock.ecg_polarity;
+n_segments = height(matched_segments);
+screen = pooled;
+if ~isempty(occupied)
+    % Mask accepted intervals in the local search only. Inside each
+    % remaining piece their contribution is constant, so fine probes can
+    % measure the native delays directly and retain absolute predictions.
+    previous = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',occupied);
+    screen.delay_sec = screen.delay_sec-physiology_delay(previous,screen.time_sec);
+    cuts = array2table(occupied(:,1:2),'VariableNames',{'flat_start_sec','flat_end_sec'});
+    if ~isempty(clock.restarts)
+        cuts = [cuts;clock.restarts(:,cuts.Properties.VariableNames)];
+    end
+    clock.restarts = cuts;
+end
+if trigger_mode=="continuous" && isempty(terminal) && clock.usable_sec(2)==clock.duration_sec && ...
+        ~any(occupied(:,2)==clock.duration_sec)
+    s = n_segments;
+    limits = clinical_interval(usable_intervals(s,:),clock,s,clock.duration_sec);
+    proposal = detect_terminal_drift(measurements{s},limits,polarities(s));
+    if ~isempty(proposal)
+        fprintf('  Testing sustained %s drift through recording end near %.2f min in segment %d.\n', ...
+            proposal.pair,proposal.clock.zones(1)/60,s)
+        measure = @(width) filter_eog_polarity(measure_physiology_lags(matched_segments(s,:),eeg_input, ...
+            edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[], ...
+            proposal.interval_sec,width),clock.eog_polarity(s,:));
+        [terminal,failure] = refine_terminal_drift(proposal,measure(10),measure(20),polarities(s));
+        if ~isempty(terminal)
+            terminal.segment = s;
+            report_terminal(terminal)
+            if isempty(failure)
+                inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',terminal.zones);
+                last = screen.segment==s;
+                screen.delay_sec(last) = screen.delay_sec(last)-physiology_delay(inc,screen.local_sec(last));
+            end
+        end
+        clear measure
+    end
+end
+% A rapid change at a true recording edge has only one ordinary flank.
+% Measure a short neighborhood directly, since the regular grid can miss
+% the entire change. The separate terminal fit always takes precedence.
+interior = usable_intervals;
+if trigger_mode=="continuous" && isempty(failure)
+    if ~isempty(terminal), interior(end,2) = min(interior(end,2),terminal.edges(1)); end
+    for edge = ["start" "end"]
+        if edge=="start"
+            if clock.usable_sec(1)~=0 || any(occupied(:,1)==0), continue, end
+            s = 1;
+            anchor = 0;
+        else
+            if ~isempty(terminal) || clock.usable_sec(2)~=clock.duration_sec || ...
+                    any(occupied(:,2)==clock.duration_sec), continue, end
+            s = n_segments;
+            anchor = clock.duration_sec;
+        end
+        limits = clinical_interval(interior(s,:),clock,s,anchor);
+        % The same 16 minutes with the same frozen signs give the same
+        % decision. Reprobe an edge only if a new cut shortens its data.
+        if diff(limits)<300 || (~isempty(occupied) && diff(limits)>=960), continue, end
+        if any(cellfun(@(p) isfield(p,'edge') && p.edge==edge,probes)), continue, end
+        % Use at most 16 minutes from this uninterrupted edge.
+        center = limits(1)+480;
+        if edge=="end", center = limits(2)-480; end
+        candidate = table(s,center,edge,'VariableNames',{'segment','center_sec','edge'});
+        p = refine_drift_zone(candidate,limits,polarities(s), ...
+            matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
+            signalCell_all,channel_overrides,clock.eog_polarity(s,:));
+        if isempty(p), continue, end
+        probes{end+1} = p; %#ok<AGROW>
+        z = p.fit.zone;
+        fprintf('  Rapid %s drift, %s: %.2f to %.2f s, %+.2f ms (%s). %s\n', ...
+            edge,p.pair,z(1),z(2),1000*z(3),p.status,p.reason)
+        if p.status~="accepted", continue, end
+        inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',z);
+        rows = screen.segment==s;
+        screen.delay_sec(rows) = screen.delay_sec(rows)-physiology_delay(inc,screen.local_sec(rows));
+        if edge=="start"
+            interior(s,1) = z(2);
+        else
+            interior(s,2) = z(1);
+        end
+    end
+end
+candidates = detect_drift_zones(screen,polarities,clock.restarts);
+% Pending disputes stay in the list for retention and delivery checks.
+% Do not remeasure the very same proposal on each residual pass.
+for k = 1:numel(probes)
+    if ~isfield(probes{k},'contrasts'), continue, end
+    prior = probes{k}.contrasts;
+    for j = 1:height(prior)
+        same = candidates.segment==prior.segment(j) & candidates.pair==prior.pair(j) & ...
+            candidates.center_sec==clock.start_sec(prior.segment(j))+prior.center_sec(j);
+        candidates(same,:) = [];
+    end
+end
+while ~isempty(candidates) && isempty(failure)
+    % Probe all modalities together for one signed change. Candidate times
+    % are pooled, but signal extraction is always local to a true segment.
+    s = candidates.segment(1);
+    % Do not merge candidate groups or remeasure across a clinical outage.
+    limits = clinical_interval(interior(s,:),clock,s,candidates.center_sec(1));
+    if candidates.center_sec(1)<clock.start_sec(s)+limits(1) || ...
+            candidates.center_sec(1)>=clock.start_sec(s)+limits(2)
+        failure = MException('fit_physiology_alignment:UnresolvedChange', ...
+            'Additional timing contrast inside a corrected boundary at %.2f s.',candidates.center_sec(1));
+        break
+    end
+    same = candidates.segment==s & candidates.center_sec-candidates.center_sec(1)<=300 & ...
+        sign(candidates.contrast_sec)==sign(candidates.contrast_sec(1)) & ...
+        candidates.center_sec<=clock.start_sec(s)+limits(2);
+    group = candidates(same,:);
+    candidates(same,:) = [];
+    [~,best] = max(abs(group.contrast_sec));
+    candidate = group(best,:);
+    if ~isempty(occupied)
+        % Restore the native ECG lag hint used to seed beat refinement.
+        candidate.lag_sec = candidate.lag_sec+physiology_delay(previous,candidate.center_sec);
+    end
+    candidate.center_sec = candidate.center_sec-clock.start_sec(s);
+    fprintf('  Refining %s contrast %+.2f ms near EDF %.2f min in segment %d.\n', ...
+        candidate.pair,1000*candidate.contrast_sec,group.center_sec(best)/60,s)
+    probe = refine_drift_zone(candidate,limits,polarities(s), ...
+        matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
+        signalCell_all,channel_overrides,clock.eog_polarity(s,:));
+    probe.clinical_interval_sec = limits;
+    % If this group needs the common-clock fallback, check every proposing
+    % signal at its own center, including proposals merged during refinement.
+    group.center_sec = group.center_sec-clock.start_sec(s);
+    probe.contrasts = group;
+    probes{end+1} = probe; %#ok<AGROW>
+    fprintf('  %s (%s), %.2f s observations. %s\n',probe.pair,probe.status, ...
+        probe.width_sec,probe.reason)
+    turns = probe.context.transitions;
+    for j = 1:height(turns)
+        fprintf('  Position %g to %g at segment %.2f min.', ...
+            turns.from_code(j),turns.to_code(j),turns.time_sec(j)/60)
+        if abs(turns.time_sec(j)-candidate.center_sec)<=180
+            fprintf(' QRS templates (%d/%d beats)',turns.n_before(j),turns.n_after(j))
+            if isfinite(turns.edf_r(j)) && isfinite(turns.hd_r(j))
+                fprintf(' EDF r=%.3f, HD r=%.3f.',turns.edf_r(j),turns.hd_r(j))
+            else
+                fprintf(' unavailable.')
+            end
+            if turns.advisory(j)
+                fprintf(' WARNING: QRS shape changed near a position change. Advisory only.')
+            end
+        end
+        fprintf('\n')
+    end
+    rates = probe.fit.rates;
+    if ~isempty(rates)
+        fprintf('  Extra rates (ppm) [%+.1f %+.1f %+.1f %+.1f %+.1f], %s.\n', ...
+            rates.ppm,rates.status)
+    end
+    if probe.status=="accepted"
+        if isempty(probe.corroborating_pairs)
+            fprintf('  Only %s resolves this rate change.\n',probe.pair)
+        else
+            fprintf('  Corroborated by %s.\n',strjoin(probe.corroborating_pairs,', '))
+        end
+        z = probe.fit.zone;
+        fprintf(['  Local zone %.2f to %.2f s, extra %+.2f ms. Prediction spread %.2f ms. ' ...
+            'Held-out MAE (ramp, step, line) %.2f, %.2f, %.2f ms.\n'], ...
+            z(1),z(2),1000*z(3),1000*probe.fit.spread_sec,1000*probe.fit.cv_mae_sec)
+    end
 end
 end
 

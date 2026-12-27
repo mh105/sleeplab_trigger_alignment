@@ -1,10 +1,18 @@
-function [zones,report] = detect_sustained_drift(windows,clock,occupied)
+function [zones,report] = detect_sustained_drift(windows,clock,occupied,extended)
 %DETECT_SUSTAINED_DRIFT Find shared, gradual changes on the EDF time axis.
 % Search the original grid independently of the short-contrast detector.
 % Neither the fitted clock nor the ECG position model enters this search.
 % Each accepted zone is [start end extra delay] in seconds. Exclude existing
 % zones and never borrow flanks from another trigger segment or clinical era.
 if nargin<3 || isempty(occupied), occupied = zeros(0,3); end
+% A failed recording fit can expose a change longer than the ordinary
+% search. Extend the context as well as the duration so a long ramp still
+% needs observations of the ordinary rate. All evidence tests stay fixed.
+if nargin<4, extended = false; end
+grid = struct('width',90,'radius',120,'edge_span',150);
+wide = struct('width',180,'radius',180,'edge_span',270);
+if extended, grid = wide; end
+radius = grid.radius;
 cuts = occupied(:,1:2);
 if isfield(clock,'restarts') && ~isempty(clock.restarts)
     r = clock.restarts;
@@ -50,15 +58,38 @@ for g = groups'
     opening = g(1)==1 && g(2)==0 && clock.usable_sec(1)==0;
     terminal = g(1)==numel(clock.start_sec) && g(2)==size(cuts,1) && clock.usable_sec(2)==stop;
     candidates = table();
+    start_grid = grid;
+    end_grid = grid;
     for center = ceil((t(1)+15)/30)*30:30:t(end)-15
-        near = abs(t-center)<=120;
-        c = candidate(x,near,center,max(t(1),center-120),min(t(end),center+120),false);
-        % A single bend at a recording edge can masquerade as a return
-        % to ordinary drift with the opposite sign. Test both explanations
-        % before an interior proposal shortens the one-sided search.
-        if ~isempty(c) && ((opening && center<=120 && prefer_edge(x(near,:),c,0,1)) || ...
-                (terminal && stop/60-center<=120 && prefer_edge(x(near,:),c,stop,-1)))
+        near = abs(t-center)<=radius;
+        c = candidate(x,near,center,max(t(1),center-radius),min(t(end),center+radius),false,grid.width);
+        if isempty(c), continue, end
+        % Long interior fits can clip off the actual recording edge and
+        % mistake the ordinary flank for an opposite change. Compare the
+        % two models on the same uninterrupted observations at that edge.
+        if extended
+            first = (t<=grid.edge_span | near) & c.start_sec<60*grid.width;
+            last = (t>=stop/60-grid.edge_span | near) & stop-c.end_sec<60*grid.width;
+        else
+            first = near & center<=radius;
+            last = near & stop/60-center<=radius;
+        end
+        if (opening && any(first) && prefer_edge(x(first,:),c,0,1,grid.width)) || ...
+                (terminal && any(last) && prefer_edge(x(last,:),c,stop,-1,grid.width))
             continue
+        end
+        % A width pinned to the ordinary search ceiling can represent
+        % just the middle of a longer change reaching the true endpoint.
+        % Reserve the longer search only if it wins on both witnesses.
+        if ~extended && c.end_sec-c.start_sec==60*grid.width
+            if opening && c.start_sec<60*grid.width && prefer_edge(x(t<=wide.edge_span,:),c,0,1,wide.width)
+                start_grid = wide;
+                continue
+            elseif terminal && stop-c.end_sec<60*grid.width && ...
+                    prefer_edge(x(t>=stop/60-wide.edge_span,:),c,stop,-1,wide.width)
+                end_grid = wide;
+                continue
+            end
         end
         candidates = [candidates;c]; %#ok<AGROW>
     end
@@ -76,10 +107,11 @@ for g = groups'
     % this anchor to a later segment, usable range or clinical restart.
     % Give an observed interior onset priority. Its rise cannot serve as
     % the ordinary post-ramp rate for an earlier change.
+    % Limit the one-sided fit to its local context. Check its ordinary
+    % slope against the whole uninterrupted interval in background().
     if opening
-        right = min([150;t(end);zones(:,1)/60]);
-        first = x(t<=right,:);
-        c = candidate(first,true(height(first),1),0,0,right,true);
+        right = min([start_grid.edge_span;t(end);zones(:,1)/60]);
+        c = candidate(x,t<=right,0,0,right,true,start_grid.width);
         if ~isempty(c)
             zones(end+1,:) = [0 c.end_sec c.change_ms/1000]; %#ok<AGROW>
             report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
@@ -89,11 +121,11 @@ for g = groups'
     % Reversing both time and delay preserves the signed extra rate and
     % increment. An occupied terminal fit or a shortened end rules it out.
     if terminal
-        left = max([stop-150*60;x.time_sec(1);zones(:,2)]);
-        last = flipud(x(x.time_sec>=left,:));
+        left = max([stop-end_grid.edge_span*60;x.time_sec(1);zones(:,2)]);
+        last = flipud(x);
         last.time_sec = stop-last.time_sec;
         last.delay_sec = -last.delay_sec;
-        c = candidate(last,true(height(last),1),0,0,(stop-left)/60,true);
+        c = candidate(last,last.time_sec<=stop-left,0,0,(stop-left)/60,true,end_grid.width);
         if ~isempty(c)
             c.left_sec = left;
             c.start_sec = stop-c.end_sec;
@@ -110,14 +142,14 @@ if ~isempty(zones)
 end
 end
 
-function yes = prefer_edge(x,c,anchor,direction)
+function yes = prefer_edge(x,c,anchor,direction,max_minutes)
 % Require the full one-sided test, including held-out blocks and a second
 % witness. Both original signals must favor it on identical observations.
 yes = false;
 if direction<0, x = flipud(x); end
 x.time_sec = direction*(x.time_sec-anchor);
 x.delay_sec = direction*x.delay_sec;
-edge = candidate(x,true(height(x),1),0,0,x.time_sec(end)/60,true);
+edge = candidate(x,true(height(x),1),0,0,x.time_sec(end)/60,true,max_minutes);
 pairs = [c.pair c.witness];
 if isempty(edge) || ~all(ismember(pairs,[edge.pair edge.witness])), return, end
 knots = sort(direction*([c.start_sec c.end_sec]-anchor));
@@ -137,7 +169,7 @@ end
 yes = true;
 end
 
-function c = candidate(x,near,center,left,right,initial)
+function c = candidate(x,near,center,left,right,initial,max_minutes)
 [names,priority] = physiology_pairs();
 if initial
     % With no preceding flank, give two scalp measurements precedence
@@ -154,7 +186,7 @@ for pair = names(priority)
         if abs(mean(s))<0.8, continue, end
         idx(idx) = s==sign(sum(s));
     end
-    f = search(t(idx),1000*x.delay_sec(idx),initial);
+    f = search(t(idx),1000*x.delay_sec(idx),initial,max_minutes);
     if ~isempty(f) && background(t(x.pair==pair),1000*x.delay_sec(x.pair==pair),f)
         f.pair = pair;
         fits{end+1} = f; %#ok<AGROW>
@@ -166,7 +198,7 @@ c = combine(fits,x.segment(1),center,left,right,initial);
 if ~isempty(c) && contradicted(x(near,:),c,initial), c = table(); end
 end
 
-function f = search(t,y,initial)
+function f = search(t,y,initial,max_minutes)
 f = [];
 if numel(t)<18 || any(diff(t)<=0), return, end
 if initial
@@ -184,17 +216,18 @@ width = min(1,median(diff(t)));
 if initial
     % The change may already be in progress. Estimate only its observed
     % portion. Require at least 20 minutes and half a ramp of later data.
-    b = (10:90)';
+    b = (10:max_minutes)';
     a = zeros(size(b));
     keep = b<=t(end-4)-5 & b+max(20,b/2)<=t(end);
     steps = 1:width/2:t(end)-1;
 else
     % A grid over both knots avoids initializing every ramp at a step.
-    [mid,len] = ndgrid(-30:2:30,10:2:90);
+    [mid,len] = ndgrid(-30:2:30,10:2:max_minutes);
     a = mid(:)-len(:)/2;
     b = mid(:)+len(:)/2;
     keep = a>=t(5)+5 & b<=t(end-4)-5;
-    steps = -60:width/2:60;
+    step_extent = max(60,max_minutes/2+15);
+    steps = -step_extent:width/2:step_extent;
 end
 a = a(keep); b = b(keep);
 if isempty(a), return, end

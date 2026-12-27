@@ -978,9 +978,38 @@ gap limit over the remaining span. The [local ECG validation](#local-ecg-validat
 can account for a fixed bias at both boundaries. Retain the raw delays
 to check reproduction of the signed change.
 
-#### Sustained changes with a return to the ordinary rate
+#### Iterative drift detection
 
-For continuous triggers a [second scan](helper_functions/detect_sustained_drift.m)
+With continuous triggers, one change can obscure a second change anywhere
+in the recording. Step 4 [repeats the search](helper_functions/fit_recording_drift.m)
+on the original delay measurements after subtracting accepted increments.
+Each increment stays constant after its ramp ends. The search excludes
+those intervals and respects trigger segments and clinical restarts.
+
+On each pass, each uninterrupted interval can contribute one new sustained
+change. Prefer the lowest ratio of held-out ramp error to the better of
+the line and step errors. If a new change falls in a previously used
+flank, remeasure the earlier ramp without that neighbor. A revision needs
+the same two witnesses, direction, at least 50% overlap relative to the
+longer ramp and lower held-out ramp error. Check for newly exposed rapid
+changes and revisit the final uninterrupted interval. Reuse unchanged
+boundary measurements and keep earlier unresolved contrasts for review.
+
+Once the search stabilizes, refit the common clock on the original
+measurements. A failed held-out prediction, unstable or ambiguous
+drift, or excessive trend between changes triggers a wider sustained
+search. It tests durations through 180 minutes, with up to 180 minutes
+on either side of an interior search center or 270 minutes of context
+at a true recording boundary. A candidate at the ordinary 90-minute
+ceiling can also trigger a longer boundary comparison when both witnesses
+favor it. All the usual corroboration, slope and prediction limits apply.
+The log retains the initial rejection and records whether the refit passed.
+If the wider search finds no supported change, the original error stands.
+An unfinished search after eight passes stops alignment for review.
+
+#### Sustained changes
+
+For continuous triggers the [sustained scan](helper_functions/detect_sustained_drift.m)
 looks for slower changes that need more than the short scan's 11-minute
 contrast to accumulate. It searches the original measurements within each
 segment and clinical interval, separately from previously accepted ramps.
@@ -1021,10 +1050,10 @@ same test in reverse. Convert the result back to forward EDF time so a
 positive increment still means increasing HD delay.
 
 - Search only at a true matched endpoint included in the usable interval.
-  Use up to 150 minutes in the adjacent uninterrupted segment, stopping
+  The ordinary scan uses up to 150 minutes in the adjacent uninterrupted segment, stopping
   at any previously accepted zone. A shortened usable interval, an
   interior disconnect or a clinical restart cannot supply an endpoint.
-- Search for the free boundary 10–90 minutes from the endpoint in one-minute
+- Start by searching 10–90 minutes from the endpoint in one-minute
   increments. Each supporting signal needs a measurement in the first
   two minutes, coverage in the first and last thirds of the ramp, and
   ordinary evidence spanning at least 20 minutes or half the ramp
@@ -1038,7 +1067,9 @@ positive increment still means increasing HD delay.
 The recording-wide refit estimates the initial offset and ordinary slope
 with all verified increments held fixed. The recording figure marks the
 limits of each change. The `_sustained.csv`
-report gives the timing, witnesses and prediction errors. Step 6
+report gives the timing, witnesses, prediction errors, discovery pass
+(`search_pass`) and whether the recording-wide retry was active
+(`extended`). Step 6
 [checks both witnesses](helper_functions/verify_sustained_drift.m) before,
 inside and after the ramp and writes `_sustained_delivery.csv`. For a
 change at the first or last trigger, the corresponding outside counts
@@ -1699,7 +1730,7 @@ from the same eligible measurements if a window fails confirmation.
 `step6_drift_zoneNN_delivery.png` adds the local pair's confirmed residuals
 after resampling. `recording_fit.zones` uses recording-wide EDF time.
 
-For a change through the last trigger, the MAT file stores `terminal`
+For a change found by the dedicated terminal detector, the MAT file stores `terminal`
 with the initial and revalidated fits, optional secondary fit, original
 measurements, corroborating comparisons and delivery results.
 `step4_6_terminal_drift.png` and `step6_terminal_drift_delivery.png`

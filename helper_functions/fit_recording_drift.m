@@ -1,11 +1,193 @@
-function [fit,probes,issue,restart_checks] = fit_recording_drift(windows,clock,probes,trigger_mode,terminal,position)
+function [fit,probes,issue,restart_checks,terminal,original] = fit_recording_drift( ...
+    windows,clock,probes,trigger_mode,terminal,position,rescan)
 %FIT_RECORDING_DRIFT Reconcile measured changes with one ordinary EDF drift.
 % Each probe belongs to one segment. Boundaries are local to that segment.
 % The recording fit uses only the original, evenly spaced measurements.
 % Request ISSUE to save the failed retention diagnostics before stopping.
 % Optional native position labels are for secondary validation only.
+% RESCAN remeasures newly exposed rapid changes on the original signals.
+% Never fit the recording clock to residuals or to the dense local grids.
+if nargin<4, trigger_mode = ""; end
+if nargin<5, terminal = []; end
+if nargin<6, position = []; end
+if nargin<7, rescan = []; end
+continuous = trigger_mode=="continuous";
+sustained = table();
+extended = false;
+last_scan_count = 0;
+retry_error = [];
+original = probes;
+fit = [];
+restart_checks = table();
+% Each repeat must add a disjoint validated change. Never silently accept
+% an unfinished search, nor retry a failed clock with fewer constraints.
+for pass = 1:8
+    [zones,selected,fast] = collect_zones(original,terminal,sustained,clock,trigger_mode);
+    if continuous
+        residual = remove_increments(windows,zones);
+        [added,rows] = detect_sustained_drift(residual,clock,zones,extended);
+        if ~isempty(retry_error) && isempty(added), rethrow(retry_error), end
+        retry_error = [];
+        if ~isempty(added)
+            % Two apparently distinct ramps can be estimates of opposite
+            % flanks of the same bend. In each uninterrupted interval,
+            % accept the strongest held-out evidence first. Re-estimate
+            % every other candidate after removing that increment.
+            take = first_changes(rows,clock,zones);
+            rows = rows(take,:);
+            added = added(take,:);
+            rows.search_pass = repmat(pass,height(rows),1);
+            rows.extended = repmat(extended,height(rows),1);
+            sustained = refine_neighbors(sustained,added,zones,windows,clock);
+            sustained = sortrows([sustained;rows],'start_sec');
+            fprintf('  Drift search pass %d, %d additional sustained change(s).\n',pass,height(rows))
+            disp(rows)
+            zones = collect_zones(original,terminal,sustained,clock,trigger_mode);
+        end
+        if ~isempty(rescan) && size(zones,1)>last_scan_count
+            last_scan_count = size(zones,1);
+            before = numel(original);
+            had_terminal = ~isempty(terminal);
+            [original,terminal,issue] = rescan(original,terminal,zones);
+            if isempty(issue) && (numel(original)>before || (~had_terminal && ~isempty(terminal)))
+                try
+                    [zones,selected,fast] = collect_zones(original,terminal,sustained,clock,trigger_mode);
+                catch exception
+                    % Preserve a failed second-pass probe for the Step 4 plots.
+                    if ~strcmp(exception.identifier,'fit_physiology_alignment:UnresolvedChange')
+                        rethrow(exception)
+                    end
+                    issue = exception;
+                end
+            end
+            if ~isempty(issue)
+                probes = original;
+                if nargout<3, throw(issue), end
+                return
+            end
+            if size(zones,1)>last_scan_count, continue, end
+        end
+        if ~isempty(added), continue, end
+    end
+    try
+        [fit,probes,issue,restart_checks] = fit_current(windows,clock,original,trigger_mode, ...
+            terminal,position,zones,selected,fast,sustained);
+    catch exception
+        if ~continuous || extended || ~ismember(string(exception.identifier), ...
+                "fit_physiology_alignment:"+["PoorPrediction","UnstableTiming","AmbiguousDrift","ResidualTrend"])
+            rethrow(exception)
+        end
+        % The usual preliminary slope screen can pass even though a
+        % held-out block fails. Broaden the search before any export.
+        fprintf('  Recording drift validation failed (%s). Searching longer residual changes.\n',exception.message)
+        extended = true;
+        retry_error = exception;
+        continue
+    end
+    if nargout<3 && ~isempty(issue), throw(issue), end
+    if extended && isempty(issue)
+        fprintf('  Recording clock passed after the extended residual drift search.\n')
+    end
+    return
+end
+error('fit_physiology_alignment:DriftIterationLimit', ...
+    'Drift search did not stabilize in eight passes. Review the remaining timing changes.')
+end
+
+function previous = refine_neighbors(previous,added,zones,windows,clock)
+% A newly discovered ramp may have supplied part of an older ramp's
+% apparent ordinary flank. Remeasure that change within its own interval.
+% Only replace the same signed change on improved held-out evidence from
+% both original witnesses. Do not move a knot across a recording boundary.
+for i = 1:height(previous)
+    old = previous(i,:);
+    if ~any(added(:,1)<old.right_sec & added(:,2)>old.left_sec), continue, end
+    other = [zones(zones(:,1)~=old.start_sec,:);added];
+    residual = remove_increments(windows,other);
+    [~,rows] = detect_sustained_drift(residual,clock,other,old.extended);
+    if isempty(rows), continue, end
+    overlap = min(rows.end_sec,old.end_sec)-max(rows.start_sec,old.start_sec);
+    match = rows.segment==old.segment & rows.pair==old.pair & rows.witness==old.witness & ...
+        sign(rows.change_ms)==sign(old.change_ms) & rows.ramp_ms<old.ramp_ms & ...
+        overlap>=0.5*max(old.end_sec-old.start_sec,rows.end_sec-rows.start_sec);
+    if nnz(match)~=1, continue, end
+    previous(i,rows.Properties.VariableNames) = rows(match,:);
+    zones(zones(:,1)==old.start_sec,:) = [rows.start_sec(match) rows.end_sec(match) rows.change_ms(match)/1000];
+    fprintf('  Refined sustained change from %.2f-%.2f to %.2f-%.2f min after isolating adjacent changes.\n', ...
+        old.start_sec/60,old.end_sec/60,rows.start_sec(match)/60,rows.end_sec(match)/60)
+end
+end
+
+function take = first_changes(rows,clock,zones)
+cuts = zones(:,2);
+if isfield(clock,'restarts') && ~isempty(clock.restarts)
+    cuts = [cuts;clock.restarts.flat_end_sec];
+end
+group = findgroups(rows.segment,sum(rows.start_sec>=cuts',2));
+ratio = rows.ramp_ms./min(rows.line_ms,rows.step_ms);
+take = false(height(rows),1);
+for g = unique(group)'
+    idx = find(group==g);
+    [~,i] = min(ratio(idx));
+    take(idx(i)) = true;
+end
+end
+
+function out = remove_increments(windows,zones)
+out = windows;
+inc = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',zones);
+out.delay_sec = windows.delay_sec-physiology_delay(inc,windows.time_sec);
+end
+
+function [zones,selected,fast] = collect_zones(probes,terminal,sustained,clock,trigger_mode)
+zones = zeros(0,3);
+selected = [];
+for k = 1:numel(probes)
+    p = probes{k};
+    s = p.candidate.segment;
+    if p.status=="review" && ~(trigger_mode=="continuous" && ...
+            isfield(p,'allow_retention') && p.allow_retention)
+        error('fit_physiology_alignment:UnresolvedChange', ...
+            'Segment %d near %.1f s requires review. %s.',s,p.candidate.center_sec,p.reason)
+    elseif p.status=="accepted"
+        selected(end+1) = k; %#ok<AGROW>
+        zones(end+1,:) = p.fit.zone+[clock.start_sec(s) clock.start_sec(s) 0]; %#ok<AGROW>
+    end
+end
+% Both recording boundaries are probed before the interior. Preserve
+% probe-to-zone correspondence when restoring chronological order.
+if ~isempty(selected)
+    [zones,order] = sortrows(zones,1);
+    selected = selected(order);
+end
+% Terminal pieces are already continuous and validated together. They
+% have no following ordinary flank for the alternating amplitude update.
+if ~isempty(terminal)
+    origin = clock.start_sec(end);
+    assert(trigger_mode=="continuous" && terminal.status=="accepted" && ...
+        terminal.segment==numel(clock.start_sec) && ...
+        origin+terminal.edges(end)==clock.duration_sec && ...
+        all(zones(:,2)<=origin+terminal.edges(1)), ...
+        'fit_physiology_alignment:InvalidTerminalDrift', ...
+        'Terminal drift requires a distinct, supported final interval.')
+    zones = [zones;terminal.zones+[origin origin 0]];
+end
+fast = 1:numel(selected);
+if ~isempty(sustained)
+    added = [sustained.start_sec sustained.end_sec sustained.change_ms/1000];
+    [zones,order] = sortrows([zones;added],1);
+    [~,fast] = ismember(fast,order);
+end
+end
+
+function [fit,probes,issue,restart_checks] = fit_current(windows,clock,probes,trigger_mode, ...
+        terminal,position,zones,selected,fast,sustained)
 clock.position = [];
-if nargin>=6 && trigger_mode=="continuous" && ~isempty(position)
+if trigger_mode=="continuous" && ~isempty(position)
+    if isfield(position,'locate')
+        position.local = position.locate(probes,terminal);
+        position = rmfield(position,'locate');
+    end
     clock.position = position;
     if isfield(clock,'restarts'), clock.position.restarts = clock.restarts; end
     % Do not learn the expected ECG bias from any disputed neighborhood,
@@ -24,46 +206,14 @@ if nargin>=6 && trigger_mode=="continuous" && ~isempty(position)
     end
     clock.position.omit = omit;
 end
-zones = zeros(0,3);
 restart_checks = table();
-selected = [];
-for k = 1:numel(probes)
-    p = probes{k};
-    s = p.candidate.segment;
-    if p.status=="review" && ~(nargin>=4 && trigger_mode=="continuous" && ...
-            isfield(p,'allow_retention') && p.allow_retention)
-        error('fit_physiology_alignment:UnresolvedChange', ...
-            'Segment %d near %.1f s requires review. %s.',s,p.candidate.center_sec,p.reason)
-    elseif p.status=="accepted"
-        selected(end+1) = k; %#ok<AGROW>
-        zones(end+1,:) = p.fit.zone+[clock.start_sec(s) clock.start_sec(s) 0]; %#ok<AGROW>
-    end
-end
-% Both recording boundaries are probed before the interior. Preserve
-% probe-to-zone correspondence when restoring chronological order.
-if ~isempty(selected)
-    [zones,order] = sortrows(zones,1);
-    selected = selected(order);
-end
-% Terminal pieces are already continuous and validated together. They
-% have no following ordinary flank for the alternating amplitude update.
-if nargin>=5 && ~isempty(terminal)
-    origin = clock.start_sec(end);
-    assert(trigger_mode=="continuous" && terminal.status=="accepted" && ...
-        terminal.segment==numel(clock.start_sec) && ...
-        origin+terminal.edges(end)==clock.duration_sec && ...
-        all(zones(:,2)<=origin+terminal.edges(1)), ...
-        'fit_physiology_alignment:InvalidTerminalDrift', ...
-        'Terminal drift requires a distinct, supported final interval.')
-    zones = [zones;terminal.zones+[origin origin 0]];
-end
 if isfield(clock,'restarts') && ~isempty(clock.restarts)
     r = clock.restarts;
     starts = clock.start_sec(:);
     inside = r.before_segment==r.after_segment;
     between = ~inside;
     bounds = [starts(2:end);clock.duration_sec];
-    assert(nargin>=4 && trigger_mode=="continuous" && ...
+    assert(trigger_mode=="continuous" && ...
         all(inside | r.after_segment==r.before_segment+1) && ...
         all(r.before_segment>=1 & r.after_segment<=numel(starts)) && ...
         (~any(between) || (all(r.gap_end_sec(between)==starts(r.after_segment(between))) && ...
@@ -76,19 +226,6 @@ if isfield(clock,'restarts') && ~isempty(clock.restarts)
         'fit_physiology_alignment:InvalidRestart', ...
         'A clinical restart must lie inside one continuous trigger segment or separate two adjacent ones.')
 end
-% A slow change can accumulate over many trigger intervals without ever
-% producing the short, large contrast used to launch the fast probes.
-% Only search continuous recordings with no overlap with those probes.
-sustained = table();
-fast = 1:numel(selected);
-if nargin>=4 && trigger_mode=="continuous"
-    [broad,sustained] = detect_sustained_drift(windows,clock,zones);
-    if ~isempty(broad)
-        [zones,order] = sortrows([zones;broad],1);
-        [~,fast] = ismember(fast,order);
-        disp(sustained)
-    end
-end
 fit = fit_clock(windows,clock,zones);
 if ~isempty(zones)
     fit = reconcile_zones(fit,windows,clock,probes,selected,zones,fast);
@@ -96,8 +233,9 @@ end
 fit.sustained = sustained;
 fit.zone_probes = selected;
 fit.fast_zone_indices = fast;
-if nargin>=4, fit.trigger_mode = string(trigger_mode); end
-if nargin>=5 && ~isempty(terminal)
+if trigger_mode~="", fit.trigger_mode = string(trigger_mode); end
+if ~isempty(terminal)
+    origin = clock.start_sec(end);
     times = terminal.edges;
     difference = physiology_delay(fit,origin+times)-physiology_delay(terminal.model,times);
     fit.boundary_times_sec = [fit.boundary_times_sec;origin+times(:)];
@@ -148,7 +286,6 @@ if isempty(issue) && isfield(fit,'restarts')
 end
 if ~isempty(issue)
     fit = [];
-    if nargout<3, throw(issue), end
 end
 end
 
