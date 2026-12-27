@@ -50,6 +50,21 @@ for example = {[66 156 15;385 540 30], [0 155 -30;384 474 -15]}
 end
 end
 
+function testExtendedSearchBeyondThreeHours(testCase)
+% A slow change can start before the first pulse, cross the interior, or
+% persist until the last pulse. Retain both independent witnesses.
+for example = {[0 208 -18.65], [150 390 -24], [332 540 18.65]}
+    expected = example{1};
+    [w,c] = fixture(expected);
+    [z,r] = detect_sustained_drift(w,c,[],true);
+    assertSize(testCase,z,[1 3])
+    verifyEqual(testCase,z(1:2),expected(1:2)*60,'AbsTol',120)
+    verifyEqual(testCase,z(3),expected(3)/1000,'AbsTol',.0006)
+    verifyEqual(testCase,[r.pair r.witness],["Mastoid" "EOG_M2"])
+    verifyEmpty(testCase,detect_sustained_drift(w(w.pair=="Mastoid",:),c,[],true))
+end
+end
+
 function testFailedClockReopensInteriorSearch(testCase)
 % Neither change needs to touch an endpoint. The long negative change
 % obscures a shorter positive one until its contribution is removed.

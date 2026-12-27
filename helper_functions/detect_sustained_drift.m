@@ -10,7 +10,9 @@ if nargin<3 || isempty(occupied), occupied = zeros(0,3); end
 % needs observations of the ordinary rate. All evidence tests stay fixed.
 if nargin<4, extended = false; end
 grid = struct('width',90,'radius',120,'edge_span',150);
-wide = struct('width',180,'radius',180,'edge_span',270);
+% A four-hour boundary change still needs at least half its duration
+% of ordinary measurements. The interior scan has flanks on both sides.
+wide = struct('width',240,'radius',180,'edge_span',360);
 if extended, grid = wide; end
 radius = grid.radius;
 cuts = occupied(:,1:2);

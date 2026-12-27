@@ -999,9 +999,10 @@ boundary measurements and keep earlier unresolved contrasts for review.
 Once the search stabilizes, refit the common clock on the original
 measurements. A failed held-out prediction, unstable or ambiguous
 drift, or excessive trend between changes triggers a wider sustained
-search. It tests durations through 180 minutes, with up to 180 minutes
-on either side of an interior search center or 270 minutes of context
-at a true recording boundary. A candidate at the ordinary 90-minute
+search. It tests durations through 240 minutes, with up to 180 minutes
+on either side of an interior search center or 360 minutes of context
+at a true recording boundary. This leaves room for the required ordinary
+flank of at least half the change duration. A candidate at the ordinary 90-minute
 ceiling can also trigger a longer boundary comparison when both witnesses
 favor it. All the usual corroboration, slope and prediction limits apply.
 The log retains the initial rejection and records whether the refit passed.
