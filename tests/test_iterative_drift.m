@@ -77,6 +77,79 @@ verifyTrue(testCase,any(f.sustained.extended))
 verifyGreaterThan(testCase,f.sustained.search_pass(1),f.sustained.search_pass(2))
 end
 
+function [w,c] = provisional_ecg()
+% Both scalp comparisons show the same bend. ECG sees a smaller change
+% and is the sole eligible clock before the extended search.
+[w,c] = fixture([0 208 -18.65]);
+ecg = w(w.pair=="Mastoid",:);
+ecg.pair(:) = "ECG";
+ecg.delay_sec = -.397-1.6e-6*ecg.time_sec-.010*min(1,ecg.time_sec/(208*60));
+w = sortrows([w;ecg],'time_sec');
+end
+
+function testUnstableComparisonsReopenHeldClock(testCase)
+[w,c] = provisional_ecg();
+before = fit_physiology_alignment(w,c.duration_sec,[],c.usable_sec);
+verifyEqual(testCase,before.review_id,"fit_physiology_alignment:ECGOnlyReviewRequired")
+verifyEqual(testCase,nnz(before.pair_failure_id=="fit_physiology_alignment:UnstableTiming"),2)
+f = fit_recording_drift(w,c,{},"continuous");
+check_model(testCase,f,[0 208 -18.65])
+verifyTrue(testCase,f.sustained.extended)
+verifyEqual(testCase,f.reference,"Mastoid")
+verifyFalse(testCase,f.review_required)
+verifyEqual(testCase,numel(f.support),3)
+% Leading triggers must retain the original hold.
+leading = fit_recording_drift(w,c,{},"leading");
+verifyEqual(testCase,leading.review_id,before.review_id)
+verifyEmpty(testCase,leading.zones)
+end
+
+function testNoSharedChangeKeepsHoldAndPooling(testCase)
+[w,c] = provisional_ecg();
+w(w.pair=="EOG_M2",:) = [];
+% Only one comparison has a bend. Sparse EOG can still be pooled later.
+cardiac = w.pair=="ECG";
+w.delay_sec(cardiac) = -.397-1.6e-6*w.time_sec(cardiac);
+log = evalc('f = fit_recording_drift(w,c,{},"continuous");');
+verifyTrue(testCase,contains(log,'No corroborated longer change'))
+verifyFalse(testCase,contains(log,'Recording clock passed'))
+verifyEqual(testCase,f.review_id,"fit_physiology_alignment:ECGOnlyReviewRequired")
+verifyEqual(testCase,pooled_physiology_pairs(f),["EOG_M2" "EOG_bipolar"])
+verifyEmpty(testCase,f.zones)
+% Missing coverage or ambiguous polarity cannot request a longer scan.
+for scenario = ["sparse","polarity"]
+    x = w;
+    if scenario=="sparse"
+        x.status(~cardiac) = "weak";
+    else
+        x.peak_r(~cardiac) = (-1).^(1:nnz(~cardiac))';
+    end
+    log = evalc('f = fit_recording_drift(x,c,{},"continuous");');
+    verifyFalse(testCase,contains(log,'Searching longer'))
+    verifyTrue(testCase,f.review_required)
+end
+end
+
+function testCorroboratedClockDoesNotRetryForOneRejectedFit(testCase)
+[w,c] = provisional_ecg();
+idx = w.pair=="ECG";
+w.pair(idx) = "EOG_bipolar";
+w.delay_sec(w.pair=="EOG_M2") = w.delay_sec(idx);
+log = evalc('f = fit_recording_drift(w,c,{},"continuous");');
+verifyFalse(testCase,f.review_required)
+verifyFalse(testCase,contains(log,'Searching longer'))
+verifyEmpty(testCase,f.zones)
+end
+
+function testFailedRescanDiscardsProvisionalClock(testCase)
+[w,c] = provisional_ecg();
+[fit,probes,issue,checks] = fit_recording_drift(w,c,{},"continuous",[],[],@unresolved);
+verifyEmpty(testCase,fit)
+verifyEmpty(testCase,checks)
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:UnresolvedChange')
+verifyNumElements(testCase,probes,1)
+end
+
 function testRefineContaminatedFlank(testCase)
 for example = {[120 162 7;212 264 -6], [65 130 -14;180 230 12;390 540 -30]}
     expected = example{1};

@@ -1005,8 +1005,19 @@ at a true recording boundary. This leaves room for the required ordinary
 flank of at least half the change duration. A candidate at the ordinary 90-minute
 ceiling can also trigger a longer boundary comparison when both witnesses
 favor it. All the usual corroboration, slope and prediction limits apply.
+
+One method can pass its own checks while other methods fail timing
+validation. If that leaves the clock on hold for lack of corroboration,
+the same wider search runs once before waveform pooling. It requires a
+timing failure of the kinds listed above. Missing coverage or inconsistent
+polarity alone cannot trigger this retry. A corroborated clock and
+leading-trigger alignment retain their existing checks.
+
 The log retains the initial rejection and records whether the refit passed.
-If the wider search finds no supported change, the original error stands.
+If the wider search finds no supported change, an original error still
+stops alignment. A provisional clock keeps its hold and the same options
+for pooling sparse evidence. A new supported change requires a fresh fit
+on the original measurements and all local and recording-wide checks.
 An unfinished search after eight passes stops alignment for review.
 
 #### Sustained changes

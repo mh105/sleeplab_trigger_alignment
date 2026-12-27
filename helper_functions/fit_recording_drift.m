@@ -16,6 +16,8 @@ sustained = table();
 extended = false;
 last_scan_count = 0;
 retry_error = [];
+retry_review = false;
+retryable = "fit_physiology_alignment:"+["PoorPrediction","UnstableTiming","AmbiguousDrift","ResidualTrend"];
 original = probes;
 fit = [];
 restart_checks = table();
@@ -28,6 +30,18 @@ for pass = 1:8
         [added,rows] = detect_sustained_drift(residual,clock,zones,extended);
         if ~isempty(retry_error) && isempty(added), rethrow(retry_error), end
         retry_error = [];
+        if retry_review
+            % No new evidence leaves the original hold and any opportunity
+            % for downstream waveform pooling intact.
+            if isempty(added)
+                fprintf('  No corroborated longer change. Retaining the original %s fit for review or pooling.\n',fit.reference)
+                return
+            end
+            % The old fit cannot survive a failed rescan of the new zones.
+            fit = [];
+            restart_checks = table();
+            retry_review = false;
+        end
         if ~isempty(added)
             % Two apparently distinct ramps can be estimates of opposite
             % flanks of the same bend. In each uninterrupted interval,
@@ -73,8 +87,7 @@ for pass = 1:8
         [fit,probes,issue,restart_checks] = fit_current(windows,clock,original,trigger_mode, ...
             terminal,position,zones,selected,fast,sustained);
     catch exception
-        if ~continuous || extended || ~ismember(string(exception.identifier), ...
-                "fit_physiology_alignment:"+["PoorPrediction","UnstableTiming","AmbiguousDrift","ResidualTrend"])
+        if ~continuous || extended || ~ismember(string(exception.identifier),retryable)
             rethrow(exception)
         end
         % The usual preliminary slope screen can pass even though a
@@ -85,7 +98,19 @@ for pass = 1:8
         continue
     end
     if nargout<3 && ~isempty(issue), throw(issue), end
-    if extended && isempty(issue)
+    % A single eligible fit can mask a timing failure in the other
+    % comparisons. Coverage and polarity alone cannot open this retry.
+    if continuous && ~extended && isempty(issue) && fit.review_required
+        unstable = ismember(fit.pair_failure_id,retryable);
+        if any(unstable)
+            fprintf(['  %s lacks corroboration after timing failures in %s. ' ...
+                'Searching longer residual changes.\n'],fit.reference,strjoin(fit.pair_names(unstable),', '))
+            extended = true;
+            retry_review = true;
+            continue
+        end
+    end
+    if extended && isempty(issue) && ~fit.review_required
         fprintf('  Recording clock passed after the extended residual drift search.\n')
     end
     return
