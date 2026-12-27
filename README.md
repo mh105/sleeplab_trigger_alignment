@@ -1280,8 +1280,8 @@ Unresolved candidates keep `review_required` set.
 
 #### Refit ECG delays by position
 
-For an ECG reference without a modeled clinical restart, attempt a refit
-as soon as the original clock passes its checks and the position and
+For an ECG reference, attempt a refit as soon as the original clock
+passes its checks and the position and
 scalp evidence are available. [Measure ECG minus scalp delay](helper_functions/measure_ecg_position_bias.m)
 at shared centers. Recenter the scalp correlation sums on each concurrent
 ECG observation before pooling within a position episode and recording
@@ -1297,6 +1297,13 @@ fragments needs at least 60 clean seconds in total, including at least
 `_position_blocks.csv` identifies these contributions. They can estimate
 ECG bias only. They cannot establish individual delays, authorize a
 timing change independently or verify delivery.
+
+Keep bias estimates separate by trigger segment and uninterrupted EDF
+interval. Where the original fit verified an EDF restart, hold its
+signed timing step fixed in every ECG refit, including every validation
+fold. Repeat the local third checks with overlapping scalp blocks excluded
+from calibration. Check the evidence on each side of the restart before
+and after resampling. An unverified restart cannot be rescued by calibration.
 
 The [position refit](helper_functions/refit_ecg_positions.m) uses these
 provisional safeguards.
@@ -1515,7 +1522,7 @@ recording-wide results.
 | `_corroboration.csv`, `_delivered_corroboration.csv` | Roles, fitted differences, shared coverage, paired delays, EOG comparisons and delivery checks |
 | `_pool.csv`, `_delivered_pool.csv` | When pooling has usable samples, block centers, retained seconds, peak strength, competitor ratio, residual lags for each block and both halves, status and selected scale |
 | `_position_blocks.csv`, `_position_bias.csv` | ECG minus scalp measurements by episode and recording tenth, and summaries per derivation and position |
-| `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment and position |
+| `_position_refit.csv` | Proposed ECG bias in ms, withheld gain, window count and error p95 for each supported segment, clinical interval and position |
 | `_ecg_calibration.csv` | For constant calibration, original advance, source, block count, half estimates and held-out gains, proposed and applied adjustment in ms, and decision reason |
 | `_ecg_positions.csv` | Pre-calibration ECG residuals, episode counts, held-out median absolute errors and paired mastoid differences by segment, clinical interval and position |
 | `_ecg_position_windows.csv` | Accepted ECG observations, positions, same-time scalp differences, training exclusions and available held-out predictions in seconds |

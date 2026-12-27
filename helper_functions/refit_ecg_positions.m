@@ -5,19 +5,39 @@ function [proposal,estimates] = refit_ecg_positions(fit,windows,blocks)
 % observations remain available for verification and interruption checks.
 proposal = [];
 estimates = table();
-if fit.reference~="ECG" || isempty(blocks) || ~isfield(fit,'ecg_position') || ...
-        (isfield(fit,'restarts') && ~isempty(fit.restarts))
+if fit.reference~="ECG" || isempty(blocks) || ~isfield(fit,'ecg_position')
     return
 end
 q = fit.ecg_position;
 w = q.windows;
+% A polarity reversal can mark every block in an interval as conflicting.
+% Never retry or fall back to a constant by treating this as missing data.
+if any(blocks.status=="conflict")
+    error('fit_physiology_alignment:ECGPositionConflict', ...
+        'Scalp waveform polarity did not reproduce across position episodes.')
+end
 b = blocks(blocks.status=="confirmed",:);
 if isempty(b), return, end
+restarts = table();
+thirds = zeros(0,2);
+if isfield(fit,'restarts') && ~isempty(fit.restarts)
+    % Only previously verified steps can be carried through the refit.
+    if ~isfield(fit,'restart_checks') || height(fit.restart_checks)~=height(fit.restarts) || ...
+            any(fit.restart_checks.status~="verified"), return, end
+    restarts = fit.restarts;
+    left = [fit.usable_sec(1);max(restarts.gap_end_sec,restarts.flat_end_sec)];
+    right = [min(restarts.gap_start_sec,restarts.flat_start_sec);fit.usable_sec(2)];
+    edges = left+(right-left)*(0:3)/3;
+    thirds = [reshape(edges(:,1:3)',[],1) reshape(edges(:,2:4)',[],1)];
+else
+    b.era = ones(height(b),1);
+end
 % Combine per-derivation medians, so several peaks from one lead cannot
 % outvote a different lead. A position must recur within the same segment.
-keys = unique(b(:,{'segment','code'}));
+fields = {'segment','era','code'};
+keys = unique(b(:,fields));
 bias = nan(height(w),1);
-training = nan(height(w),10);
+training = nan(height(w),10+size(thirds,1));
 held = bias;
 gain = nan(height(keys),1);
 pairs = unique(b.pair);
@@ -25,8 +45,10 @@ evidence = nan(height(keys),numel(pairs));
 for k = 1:height(keys)
     s = keys.segment(k);
     code = keys.code(k);
-    use = w.segment==s & w.code==code;
-    part = b(b.segment==s & b.code==code,:);
+    era = keys.era(k);
+    use = w.segment==s & w.era==era & w.code==code;
+    same = b.segment==s & b.era==era;
+    part = b(same & b.code==code,:);
     % Count centers within a derivation. Simultaneously available leads
     % are corroboration, never additional minutes or independent turns.
     for p = 1:numel(pairs)
@@ -53,7 +75,7 @@ for k = 1:height(keys)
         for j = unique(w.bin(here))'
             rows = here & w.bin==j;
             i = find(rows,1);
-            other = b.segment==s & b.bin~=j & b.episode~=e & ...
+            other = same & b.bin~=j & b.episode~=e & ...
                 (b.end_sec<w.exclude_start_sec(i) | b.start_sec>w.exclude_end_sec(i));
             pred = estimate(b(other & b.code==code,:));
             if ~isfinite(pred), continue, end
@@ -74,6 +96,21 @@ for k = 1:height(keys)
         end
     end
     if numel(unique(tested_episodes))<2 || nnz(use & isfinite(held))<.8*nnz(use), continue, end
+    % Local restart validation holds out thirds, which can cut through a
+    % recording tenth. Discard overlapping blocks and filter padding when
+    % forming that fold's labels. Exclude the test episode as well.
+    for j = 1:size(thirds,1)
+        outside = part.end_sec<thirds(j,1)-66 | part.start_sec>=thirds(j,2)+66;
+        training(use,10+j) = estimate(part(outside,:));
+        test = use & w.time_sec>=thirds(j,1) & w.time_sec<thirds(j,2);
+        for e = unique(w.episode(test))'
+            rows = test & w.episode==e;
+            i = find(rows,1);
+            other = outside & part.episode~=e & ...
+                (part.end_sec<w.exclude_start_sec(i) | part.start_sec>w.exclude_end_sec(i));
+            training(rows,10+j) = estimate(part(other,:));
+        end
+    end
     bias(use) = center;
     if ~isempty(gains), gain(k) = median(gains); end
 end
@@ -82,14 +119,14 @@ if ~any(valid) || nnz(valid)<.8*height(w), return, end
 % An independently reproducible bias is worth correcting even when its
 % variation across positions is small. Keep the gain over one constant
 % as a diagnostic. A switch of scalp leads must not create a bias change.
-supported = ismember(keys,w(valid,{'segment','code'}),'rows');
-for s = unique(keys.segment(supported))'
-    rows = supported & keys.segment==s;
+supported = ismember(keys,w(valid,fields),'rows');
+for group = unique([keys.segment(supported) keys.era(supported)],'rows')'
+    rows = supported & keys.segment==group(1) & keys.era==group(2);
     if ~any(all(isfinite(evidence(rows,:)),1)), return, end
 end
-if any(blocks.status=="conflict") || any(abs(held(valid)-bias(valid))>.005)
+if any(abs(held(valid)-bias(valid))>.005)
     error('fit_physiology_alignment:ECGPositionConflict', ...
-        'ECG position bias or waveform polarity did not reproduce across episodes.')
+        'ECG position bias did not reproduce across episodes.')
 end
 % No changing/unknown position is used to learn a slope. It still has to
 % pass the raw measurement checks after resampling.
@@ -99,9 +136,9 @@ assert(isequal(w.time_sec,windows.time_sec(rows)) && isequal(w.segment,windows.s
 work = windows;
 work.status(rows(~valid)) = "unsupported position";
 work.delay_sec(rows(valid)) = w.delay_sec(valid)-bias(valid);
-work.ecg_fold_change = zeros(height(work),10);
+work.ecg_fold_change = zeros(height(work),size(training,2));
 work.ecg_fold_change(rows(valid),:) = bias(valid)-training(valid,:);
-refit = fit_physiology_alignment(work,fit.usable_sec(2),[],fit.usable_sec,fit.zones);
+refit = fit_physiology_alignment(work,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts);
 if refit.reference~="ECG"
     error('fit_physiology_alignment:ECGPositionRefit','Corrected ECG failed recording-wide validation.')
 end
@@ -139,7 +176,7 @@ q.raw_p95_sec = p95(w.raw_holdout_sec(valid));
 q.windows = w;
 proposal.ecg_position = q;
 for k = find(supported)'
-    use = valid & w.segment==keys.segment(k) & w.code==keys.code(k);
+    use = valid & w.segment==keys.segment(k) & w.era==keys.era(k) & w.code==keys.code(k);
     if ~any(use), continue, end
     score = p95(w.scored_holdout_sec(use));
     if score>.015
@@ -153,6 +190,9 @@ for k = find(supported)'
     estimates = [estimates;row]; %#ok<AGROW>
 end
 proposal.ecg_position.estimates = estimates;
+if ~isempty(restarts)
+    proposal.restart_checks = verify_edf_restarts(windows,proposal);
+end
 end
 
 function [center,spread] = estimate(b)

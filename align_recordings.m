@@ -565,7 +565,7 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
                         writetable(summary,[recording_base '_position_bias.csv'])
                     end
                     [candidate,estimates] = refit_ecg_positions(recording_fit,pooled,blocks);
-                    if ~isempty(candidate) || ~any(fragments) || any(blocks.status=="conflict"), break, end
+                    if ~isempty(candidate) || ~any(fragments), break, end
                 end
                 if ~isempty(candidate)
                     writetable(estimates,[recording_base '_position_refit.csv'])
@@ -580,6 +580,9 @@ if isempty(failure) && (recording_fit.review_required || recording_fit.reference
                         fprintf('  Position-corrected ECG measurements. Refit advance %+.2f ms, drift %+.3f ppm.\n', ...
                             1000*candidate.offset_sec,1e6*candidate.drift_sec_per_sec)
                         recording_fit = candidate;
+                        if isfield(candidate,'restart_checks') && ~isempty(candidate.restart_checks)
+                            writetable(candidate.restart_checks,[recording_base '_restarts.csv'])
+                        end
                         checked = trial;
                         probes = trial_probes;
                         position_refit = true;

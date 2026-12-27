@@ -115,6 +115,8 @@ other.bias_sec = -other.bias_sec;
 verifyEmpty(testCase,refit_ecg_positions(f,w,[b;other]))
 b.status(1) = "conflict";
 verifyError(testCase,@() refit_ecg_positions(f,w,b),'fit_physiology_alignment:ECGPositionConflict')
+b.status(:) = "conflict";
+verifyError(testCase,@() refit_ecg_positions(f,w,b),'fit_physiology_alignment:ECGPositionConflict')
 end
 
 function testGapUsesOnlyStableNativeSamples(testCase)
@@ -166,4 +168,46 @@ b.segment(9) = 2;
 new = refit_ecg_positions(f,w,b);
 assertNotEmpty(testCase,new)
 verifyEqual(testCase,new.offset_sec,clock.offset_sec,'AbsTol',1e-10)
+end
+
+function testRestartRefitKeepsOnlyPreviouslyVerifiedSteps(testCase)
+for step = [0 .067 -.084]
+    [~,w,b,clock] = example();
+    r = table(1,1,5980,6020,5980,6020,'VariableNames', ...
+        {'before_segment','after_segment','flat_start_sec','flat_end_sec','gap_start_sec','gap_end_sec'});
+    ep = ceil(w.time_sec/600);
+    state = 3+3*mod(ep,2);
+    b.era = 1+double(b.start_sec>6000);
+    clock.zones = [2400 4200 .007];
+    w.delay_sec = physiology_delay(clock,w.time_sec)+.006+.010*(state==3)+step*(w.time_sec>6000);
+    f = fit_physiology_alignment(w,12000,[],[0 12000],clock.zones,r);
+    f.ecg_position = ecg_position_report(w,f,state,ep,60);
+    verifyEmpty(testCase,refit_ecg_positions(f,w,b))
+    % A small offset error after the restart must not create a new step.
+    f.restarts.shift_sec = step+.001*sign(step);
+    f.restart_checks = verify_edf_restarts(w,f);
+    [new,est] = refit_ecg_positions(f,w,b);
+    assertNotEmpty(testCase,new)
+    verifyEqual(testCase,new.restarts.shift_sec,f.restarts.shift_sec)
+    verifyEqual(testCase,new.zones,clock.zones)
+    verifyEqual(testCase,est.era,[1;1;2;2])
+    verifyEqual(testCase,new.restart_checks.status,"verified")
+    local = new.local_holdout_p95_sec(new.pair_names=="ECG",:);
+    verifySize(testCase,local,[1 6])
+    verifyLessThan(testCase,max(local),.002)
+    after = w;
+    after.delay_sec = w.delay_sec-physiology_delay(new,w.time_sec);
+    [~,issue] = verify_edf_restarts(w,new,after);
+    verifyEmpty(testCase,issue)
+    sparse = after;
+    lost = find(state==3 & w.time_sec>6000,11);
+    sparse.status(lost) = "weak";
+    [~,~,issue] = verify_physiology_alignment(w,sparse,new,12000,[],[0 12000]);
+    verifyEqual(testCase,issue.identifier,'verify_physiology_alignment:ECGPosition')
+    after.delay_sec(w.time_sec>6000) = after.delay_sec(w.time_sec>6000)+.030;
+    [~,issue] = verify_edf_restarts(w,new,after);
+    verifyNotEmpty(testCase,issue)
+    % A single recurring code in the other era cannot calibrate this side.
+    verifyEmpty(testCase,refit_ecg_positions(f,w,b(b.era==1,:)))
+end
 end

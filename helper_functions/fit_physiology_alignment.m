@@ -6,7 +6,8 @@ function timing = fit_physiology_alignment(windows, duration_sec, segment_i, usa
 % interval with times still relative to the first matched trigger.
 % ZONES optionally contains [start end signed_change] in EDF seconds.
 % RESTARTS contains independently detected EDF gaps. Only these boundaries
-% permit a new intercept. Refit both drift and intercepts in every fold.
+% permit a new intercept. Refit both drift and intercepts in every fold
+% except when recalibrating ECG with previously verified steps held fixed.
 % Pair models describe the common baseline after removing validated ramps.
 % Fit each pair separately. Different channel biases must never become a
 % slope just because the available channels change during the night.
@@ -71,6 +72,7 @@ increments = struct('offset_sec',0,'drift_sec_per_sec',0,'zones',zones);
 windows.delay_sec = windows.delay_sec - physiology_delay(increments,windows.time_sec);
 knots = unique([usable_sec(:);zones(:,1);zones(:,2)]);
 limits.cuts = zeros(1,0);
+limits.fixed_steps = [];
 if ~isempty(restarts)
     a = restarts.gap_start_sec;
     b = restarts.gap_end_sec;
@@ -80,6 +82,9 @@ if ~isempty(restarts)
         'fit_physiology_alignment:InvalidRestart','Restart gaps must separate observed intervals.')
     knots = unique([knots;a;b]);
     limits.cuts = (b'-usable_sec(1))/usable_duration;
+    if ismember('ecg_fold_change',windows.Properties.VariableNames)
+        limits.fixed_steps = restarts.shift_sec(:)';
+    end
     % Exclude the union of the clinical outage and any trigger gap.
     % Define thirds by elapsed time, independent of which leads survived.
     left = [usable_sec(1);max(b,restarts.flat_end_sec)];
@@ -223,6 +228,8 @@ end
 function [line,p95,medians,local_p95,residual] = validate_fit(t,y,bin,limits,label,pair,changes)
 % Equally weight time blocks and limit the influence of isolated bad peaks.
 blocks = unique(bin);
+fixed = [];
+if ~isempty(changes), fixed = limits.fixed_steps; end
 % Split a bin straddling an EDF restart, but hold out the entire bin
 % together. An ordinary HD disconnect never creates a new intercept.
 era = 1+sum(t>=limits.cuts,2);
@@ -244,7 +251,7 @@ if ~isempty(limits.cuts)
 end
 x = accumarray(group,t,[],@median);
 d = accumarray(group,y,[],@median);
-line = median_line(x,d,cells(:,2),false);
+line = median_line(x,d,cells(:,2),false,fixed);
 folds = zeros(numel(blocks),numel(line));
 % A position refit supplies independently calibrated delays for each fold.
 % The held-out tenth contributes to neither calibration nor clock fitting.
@@ -255,7 +262,7 @@ for k = 1:numel(blocks)
         fold_y = y+changes(:,blocks(k));
         training(:,k) = accumarray(group,fold_y,[],@median);
     end
-    folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),false);
+    folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),false,fixed);
 end
 models = [line;folds];
 predictions = [models models*limits.design'];
@@ -266,10 +273,10 @@ if any(max(predictions,[],1)-min(predictions,[],1) > limits.stability)
 end
 if all(abs(predictions(:,2)) <= limits.negligible)
     % A tightly bounded zero drift is a meaningful estimate.
-    line = median_line(x,d,cells(:,2),true);
+    line = median_line(x,d,cells(:,2),true,fixed);
     for k = 1:numel(blocks)
         keep = cells(:,1) ~= blocks(k);
-        folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),true);
+        folds(k,:) = median_line(x(keep),training(keep,k),cells(keep,2),true,fixed);
     end
 elseif min(predictions(:,2)) <= 0 && max(predictions(:,2)) >= 0
     error('fit_physiology_alignment:AmbiguousDrift', ...
@@ -281,6 +288,7 @@ if max(abs(limits.design*line'+limits.added)) > limits.max_delay
         '%s %s delay approaches the lag search boundary.',label,pair)
 end
 [~,index] = ismember(bin,blocks);
+calibrated = y;
 if ~isempty(changes)
     y = y+changes(sub2ind(size(changes),(1:numel(bin))',bin));
 end
@@ -300,9 +308,12 @@ if ~isempty(limits.cuts)
     % Keep the ordinary drift model selected by the ten global folds.
     for k = 1:3*n
         keep = third~=k;
+        if ~isempty(changes)
+            y = calibrated+changes(:,10+k);
+        end
         [training,~,idx] = unique([bin(keep) era(keep)],'rows');
         model = median_line(accumarray(idx,t(keep),[],@median), ...
-            accumarray(idx,y(keep),[],@median),training(:,2),line(2)==0);
+            accumarray(idx,y(keep),[],@median),training(:,2),line(2)==0,fixed);
         errors = sort(abs(y(~keep)-design(t(~keep),limits.cuts)*model'));
         local_p95(k) = errors(ceil(0.95*numel(errors)));
         if local_p95(k)>limits.prediction
@@ -315,7 +326,7 @@ if ~isempty(limits.cuts)
 end
 end
 
-function line = median_line(x,y,era,zero_drift)
+function line = median_line(x,y,era,zero_drift,fixed)
 % Only within-interval slopes inform the shared Theil-Sen estimate.
 % The signed changes of successive intercepts accumulate in EDF time.
 slope = 0;
@@ -325,8 +336,15 @@ if ~zero_drift
         'No within-interval slope remains after holding out observations.')
     slope = median((y(i)-y(j))./(x(i)-x(j)));
 end
-offsets = accumarray(era,y-slope*x,[],@median);
-line = [offsets(1) slope diff(offsets)'];
+if isempty(fixed)
+    offsets = accumarray(era,y-slope*x,[],@median);
+    line = [offsets(1) slope diff(offsets)'];
+else
+    % Only the ordinary slope and intercept are free. Keep the measured
+    % restart increment exactly once, including zero at a verified gap.
+    shifts = [0;cumsum(fixed(:))];
+    line = [median(y-slope*x-shifts(era)) slope fixed];
+end
 end
 
 function A = design(t,cuts)

@@ -9,17 +9,23 @@ post = before.time_sec>=max(r.gap_end_sec,r.flat_end_sec) & ...
     before.segment==r.after_segment & ~ismember(before.local_sec,candidate.centers);
 expected = physiology_delay(fit,before.time_sec);
 use = post & before.status=="accepted";
+bias = zeros(height(before),1);
+if isfield(fit,'ecg_position') && isfield(fit.ecg_position,'refit') && fit.ecg_position.refit
+    rows = use & before.pair=="ECG";
+    bias(rows) = expected_ecg_bias(fit,before(rows,:));
+end
 qualifying = 0;
 for pair = fit.support
     keep = use & before.pair==pair;
-    err = before.delay_sec(keep)-expected(keep);
+    err = before.delay_sec(keep)-expected(keep)-bias(keep);
     p95 = check_error(err);
     if p95>.015 || abs(median(expected(keep))+r.coarse_sec-candidate.delay_sec)>.100
         continue
     end
     if nargin==4
         % A different pair cannot replace a lost check at delivery.
-        err = confirmed.delay_sec(keep & confirmed.status=="accepted");
+        matched = keep & confirmed.status=="accepted";
+        err = confirmed.delay_sec(matched)-bias(matched);
         p95 = check_error(err);
         if p95>.015, continue, end
     end

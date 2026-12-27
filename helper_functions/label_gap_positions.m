@@ -13,9 +13,15 @@ for k = 1:numel(probes)
         b = p.(key);
         centers = table(repmat(s,height(b),1),b.time_sec,'VariableNames',{'segment','local_sec'});
         codes = ecg_position_windows(centers,segments,edf,header,meta,signals,width);
+        era = ones(height(b),1);
+        if isfield(fit,'restarts') && ~isempty(fit.restarts)
+            origin = double(segments.edf_start_sample(s)-segments.edf_start_sample(1))/edf.trigger_Fs;
+            era = 1+sum(origin+b.time_sec>=fit.restarts.gap_end_sec',2);
+        end
         b.position_bias_sec = zeros(height(b),1);
         for j = find(estimates.segment==s)'
             use = b.pair=="ECG" & codes==estimates.code(j);
+            if ismember('era',estimates.Properties.VariableNames), use = use & era==estimates.era(j); end
             b.position_bias_sec(use) = estimates.bias_ms(j)/1000;
         end
         probes{k}.(key) = b;

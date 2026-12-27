@@ -29,6 +29,12 @@ if nargin==3
 else
     residual = before.delay_sec-physiology_delay(fit,t);
 end
+% Check the same frozen, independently learned ECG expectations before
+% and after delivery. Unsupported windows retain their full residual.
+if isfield(fit,'ecg_position') && isfield(fit.ecg_position,'refit') && fit.ecg_position.refit
+    rows = accepted & before.pair=="ECG";
+    residual(rows) = residual(rows)-expected_ecg_bias(fit,before(rows,:));
+end
 matched = accepted & valid & isfinite(residual);
 pairs = unique([string(fit.reference); before.pair],'stable');
 limit = 0.015;

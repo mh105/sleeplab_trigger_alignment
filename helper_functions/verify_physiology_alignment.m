@@ -76,12 +76,22 @@ elseif ~isfinite(p95) || p95 > 0.015
 elseif position
     % A short position episode could disappear or slip while the full
     % recording still passes. Keep the original interior denominator.
-    for state = unique(code(isfinite(code)))'
-        use = code==state;
+    group = code;
+    if isfield(timing.ecg_position,'refit') && timing.ecg_position.refit
+        % Test the same segment, clinical interval and position that
+        % supplied each bias. A long stay cannot mask a lost shorter one.
+        era = ones(size(code));
+        if isfield(timing,'restarts') && ~isempty(timing.restarts)
+            era = 1+sum(before.time_sec(candidates)>=timing.restarts.gap_end_sec',2);
+        end
+        group = findgroups(before.segment(candidates),era,code);
+    end
+    for id = unique(group(isfinite(group)))'
+        use = group==id;
         err = sort(abs(residual(use(retained))-expected(use & retained)));
         if numel(err)<.8*nnz(use) || err(ceil(.95*numel(err)))>.015
             failure = MException('verify_physiology_alignment:ECGPosition', ...
-                'Position %g lost ECG coverage or exceeds 15 ms prediction error.',state);
+                'Position %g lost ECG coverage or exceeds 15 ms prediction error.',code(find(use,1)));
             break
         end
     end
