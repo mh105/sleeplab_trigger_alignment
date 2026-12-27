@@ -88,25 +88,9 @@ for i = 1:height(summary)
     end
 end
 
-% A missing small correction can leave a sustained change below 15 ms.
-% Compare two-minute flank medians against the 5 ms local stability budget.
-failure = [];
-missing = summary.status=="insufficient evidence";
-bad = summary.status=="residual delay";
-change = summary.median_sec(end)-summary.median_sec(1);
-if any(missing)
-    failure = MException('verify_drift_zone:InsufficientEvidence', ...
-        'Zone %.2f–%.2f s lacks confirmed observations in %s.', ...
-        u,v,strjoin(region(missing),', '));
-elseif any(bad)
-    failure = MException('verify_drift_zone:ResidualDelay', ...
-        'Zone %.2f–%.2f s exceeds the delivered delay limits in %s.', ...
-        u,v,strjoin(region(bad),', '));
-elseif abs(change)>0.005
+failure = drift_zone_issue(summary,zone);
+if ~isempty(failure) && strcmp(failure.identifier,'verify_drift_zone:ResidualChange')
     summary.status([1 end]) = "residual change";
-    failure = MException('verify_drift_zone:ResidualChange', ...
-        'Zone %.2f–%.2f s retains a %+.2f ms change between flanks.', ...
-        u,v,1000*change);
 end
 if ~isempty(failure) && nargout<2
     throw(failure)

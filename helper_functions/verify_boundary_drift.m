@@ -35,6 +35,8 @@ if reverse
     summary.end_sec = bounds(:,2);
     confirmed.time_sec = pivot-confirmed.time_sec;
     confirmed = sortrows(confirmed,'time_sec');
+    % Use forward segment times, region names and signed flank change.
+    if ~isempty(issue), issue = drift_zone_issue(summary,zone); end
 end
 % A short change omitted from the sample map could still pass the 15 ms
 % test after filtering removes the first/last minute. Compare the actual

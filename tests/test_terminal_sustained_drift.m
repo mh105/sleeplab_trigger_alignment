@@ -115,11 +115,14 @@ for delta = [.006 -.006]
     [r,issue] = verify_sustained_drift(w,bad,fit);
     verifyEqual(testCase,issue.identifier,'verify_sustained_drift:InsufficientEvidence')
     verifyEqual(testCase,r.status,["verified";"insufficient evidence"])
+    interval = sprintf('%.1f to %.1f EDF s',r.start_sec(2),r.end_sec(2));
+    verifySubstring(testCase,issue.message,[interval ', EOG_M2'])
     % A missing ramp can satisfy 15 ms while the signed change is wrong.
     bad = after;
     bad.delay_sec = bad.delay_sec+delta*(max(0,1-(c.duration_sec-w.time_sec)/3600)-.5);
     [r,issue] = verify_sustained_drift(w,bad,fit);
     verifyEqual(testCase,issue.identifier,'verify_sustained_drift:ResidualChange')
+    verifySubstring(testCase,issue.message,[interval ', Mastoid'])
     verifyEqual(testCase,sign(r.flank_error_ms),[1;1]*sign(delta))
 end
 end

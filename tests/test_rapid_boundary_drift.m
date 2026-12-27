@@ -115,6 +115,29 @@ for i = 1:2
 end
 end
 
+function testOpeningFailuresUseForwardCoordinates(testCase)
+z = [0 300 .011];
+p = example("start",z);
+p.before = p.windows10;
+p.width_sec = 10;
+clock = struct('offset_sec',.28,'drift_sec_per_sec',4e-6,'zones',z);
+a = p.before;
+a.delay_sec(:) = 0;
+a.status(abs(a.time_sec-300)<=10) = "weak";
+[~,issue] = verify_boundary_drift(p,a,z,clock);
+verifyEqual(testCase,issue.identifier,'verify_drift_zone:InsufficientEvidence')
+verifySubstring(testCase,issue.message,'0.00–300.00 s lacks confirmed observations in end.')
+a.status(:) = "accepted";
+a.delay_sec(a.time_sec<=240) = .020;
+[~,issue] = verify_boundary_drift(p,a,z,clock);
+verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualDelay')
+verifySubstring(testCase,issue.message,'0.00–300.00 s exceeds the delivered delay limits in head, interior.')
+a.delay_sec = .007*(a.time_sec>=340);
+[~,issue] = verify_boundary_drift(p,a,z,clock);
+verifyEqual(testCase,issue.identifier,'verify_drift_zone:ResidualChange')
+verifySubstring(testCase,issue.message,'0.00–300.00 s retains a +7.00 ms change')
+end
+
 function testTwoMinuteECGChangeWithFilterGuard(testCase)
 for edge = ["start" "end"]
     z = [0 120 .014];
