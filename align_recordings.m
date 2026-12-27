@@ -476,6 +476,13 @@ if isempty(failure) && any(pooled.pair=="ECG" & pooled.status=="accepted")
     position = struct('codes',codes,'episodes',episodes,'widths',range_report.physiology_window_sec);
     position.local = ecg_drift_positions(probes,terminal,clock,matched_segments,edf_input, ...
         header_all,signalHeader_all,signalCell_all);
+    % Only an unresolved secondary ECG conflict needs this waveform pass.
+    % The callback is temporary. Neither the fit nor the saved clock owns it.
+    position.fs = edf_Fs;
+    position.collect = @(fit) collect_moments(fit.reference, ...
+        secondary_sampling(fit,clock,usable_intervals),false,true,matched_segments, ...
+        eeg_input,edf_input,header_all,signalHeader_all,signalCell_all, ...
+        channel_overrides,usable_intervals,measurements,polarities);
 end
 try
     if isempty(failure)
@@ -497,6 +504,7 @@ catch exception
     end
     failure = exception;
 end
+if isstruct(position), position = rmfield(position,'collect'); end
 if ~isempty(recording_fit)
     if ~isempty(recording_fit.sustained)
         fprintf('  %d sustained drift changes supported by multiple signals.\n',height(recording_fit.sustained))
@@ -534,10 +542,13 @@ if ~isempty(recording_fit) && ~isempty(position)
     if isfield(recording_fit,'secondary_ecg')
         secondary = recording_fit.secondary_ecg;
         info.windows.expected_sec = secondary.windows.expected_sec;
-        fprintf(['  WARNING: Secondary ECG validation used held-out position predictions. ' ...
+        fprintf(['  WARNING: Secondary ECG validation used held-out %s predictions. ' ...
             'Raw and scored ECG p95 %.2f and %.2f ms. %s clock unchanged.\n'], ...
-            1000*secondary.raw_p95_sec,1000*secondary.scored_p95_sec,recording_fit.reference)
+            secondary.method,1000*secondary.raw_p95_sec,1000*secondary.scored_p95_sec,recording_fit.reference)
         writetable(secondary.windows,[recording_base '_secondary_ecg.csv'])
+        if ~isempty(secondary.blocks)
+            writetable(secondary.blocks,[recording_base '_secondary_ecg_blocks.csv'])
+        end
     end
     if ~isempty(info.summary)
         recording_fit.ecg_position = info;
@@ -1140,6 +1151,15 @@ for s = 1:height(segments)
         measurements{s},segments(s,:),eeg,intervals(s,:),q.correction(s));
     if ~isempty(issue), failure = issue; end
 end
+end
+
+function sampling = secondary_sampling(fit,clock,usable)
+% Waveform reads need the full advance. The ECG delays and diagnostic
+% model are already relative to the recentered search.
+if isfield(clock,'wide_candidate')
+    fit.restarts.shift_sec = fit.restarts.shift_sec+fit.restarts.coarse_sec;
+end
+sampling = segment_physiology_timing(fit,clock,usable);
 end
 
 function all = collect_moments(pairs,sampling,extended,fragments,segments,eeg,edf,h,sh,signals,overrides,usable,raw,polarity)

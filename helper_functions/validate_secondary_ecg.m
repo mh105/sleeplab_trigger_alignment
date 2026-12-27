@@ -72,12 +72,39 @@ for k = unique(group(paired))'
 end
 known = isfinite(w.expected_sec);
 tested = known & paired & isfinite(w.constant_sec);
-if nnz(known)<.8*height(w), return, end
 gain = abs(w.difference_sec-w.constant_sec)-abs(w.difference_sec-w.expected_sec);
 interval = findgroups(w.segment,w.era);
+position_ok = nnz(known)>=.8*height(w);
 for j = unique(interval(known))'
     use = tested & interval==j;
-    if numel(unique(w.code(use)))<2 || median(gain(use))<.001, return, end
+    if numel(unique(w.code(use)))<2 || median(gain(use))<.001
+        position_ok = false;
+    end
+end
+blocks = table();
+method = "position";
+changes = [];
+% Only fitted steps introduce extra holdouts in the diagnostic model.
+% All outage boundaries above still constrain training and pooling.
+restarts = table();
+if isfield(fit,'restarts'), restarts = fit.restarts; end
+thirds = zeros(0,2);
+if ~isempty(restarts)
+    left = [fit.usable_sec(1);max(restarts.gap_end_sec,restarts.flat_end_sec)];
+    right = [min(restarts.gap_start_sec,restarts.flat_start_sec);fit.usable_sec(2)];
+    edges = left+(right-left)*(0:3)/3;
+    thirds = [reshape(edges(:,1:3)',[],1) reshape(edges(:,2:4)',[],1)];
+end
+if ~position_ok
+    % A separate, recording-wide test. Local peaks alone cannot initiate
+    % the constant-bias fallback. Never retry a failed timing validation.
+    if ~global_check, return, end
+    [w,changes,blocks,method] = secondary_ecg_blocks(w,windows,intervals,position,thirds);
+    if isempty(w), return, end
+    known = isfinite(w.expected_sec);
+    method = method+" "+strjoin(unique(w.calibration(known)),"/");
+    gain = abs(w.difference_sec)-abs(w.difference_sec-w.expected_sec);
+    tested = known & paired;
 end
 % Keep unsupported positions in the denominator with zero allowance.
 w.error_sec = w.residual_sec;
@@ -85,10 +112,18 @@ w.error_sec(known) = w.error_sec(known)-w.expected_sec(known);
 raw = p95(w.residual_sec);
 scored = p95(w.error_sec);
 if ~isfinite(scored) || scored>.015 || scored>=raw, return, end
+if ~isempty(blocks)
+    % Check ECG in rare positions even when the interval-wide constant
+    % is supported by simultaneous pairs from another position.
+    for k = unique(group(w.calibration=="constant"))'
+        if p95(w.error_sec(group==k & known))>.015, return, end
+    end
+    group = findgroups(w.segment,w.era,w.validation_group);
+end
 for k = unique(group(known))'
     use = known & group==k;
     shared = use & paired;
-    if p95(w.error_sec(use))>.015 || p95(w.difference_sec(shared)-w.expected_sec(shared))>.015
+    if ~any(shared) || p95(w.error_sec(use))>.015 || p95(w.difference_sec(shared)-w.expected_sec(shared))>.015
         return
     end
 end
@@ -98,9 +133,10 @@ model = [];
 shifts = [];
 if global_check && fit.pair_status(ecg)=="eligible"
     beats.delay_sec(known) = beats.delay_sec(known)-w.expected_sec(known);
-    restarts = table();
-    if isfield(fit,'restarts'), restarts = fit.restarts; end
-    beats.ecg_validation_change = diagnostic_folds(w,group,available,fit.usable_sec,restarts);
+    if isempty(changes)
+        changes = diagnostic_folds(w,group,available,thirds);
+    end
+    beats.ecg_validation_change = changes;
     try
         check = @() fit_physiology_alignment(beats,fit.usable_sec(2),[],fit.usable_sec,fit.zones,restarts); %#ok<NASGU>
         [~,diagnostic] = evalc('check()');
@@ -112,20 +148,14 @@ if global_check && fit.pair_status(ecg)=="eligible"
     if ~isempty(restarts), shifts = diagnostic.pair_restart_shifts_sec(ecg,:); end
 end
 q = struct('windows',w,'global_check',global_check,'model_sec',model,'shifts_sec',shifts, ...
+    'method',method,'blocks',blocks, ...
     'raw_p95_sec',raw,'scored_p95_sec',scored,'gain_sec',median(gain(tested)));
 end
 
-function changes = diagnostic_folds(w,group,available,limits,restarts)
+function changes = diagnostic_folds(w,group,available,thirds)
 % The validation model must not see the test tenth through another
 % row's bias estimate. Fit the training labels on the training side only.
 % The held-out rows still exclude their whole episode and recording bin.
-thirds = zeros(0,2);
-if ~isempty(restarts)
-    left = [limits(1);max(restarts.gap_end_sec,restarts.flat_end_sec)];
-    right = [min(restarts.gap_start_sec,restarts.flat_start_sec);limits(2)];
-    edges = left+(right-left)*(0:3)/3;
-    thirds = [reshape(edges(:,1:3)',[],1) reshape(edges(:,2:4)',[],1)];
-end
 changes = zeros(height(w),10+size(thirds,1));
 for k = unique(group(isfinite(w.expected_sec)))'
     use = group==k & isfinite(w.expected_sec);

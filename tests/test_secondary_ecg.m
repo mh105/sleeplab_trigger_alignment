@@ -49,28 +49,90 @@ end
 
 function testInsufficientOrConflictingEvidence(testCase)
 [w,c,p] = fixture(["EOG_M2","EOG_bipolar","ECG"],19,13);
-single = p;
-single.codes(:) = 3;
-single.episodes(:) = 1;
+missing = p;
+missing.codes(w.time_sec>8000) = NaN;
 large = w;
 large.delay_sec(w.pair=="ECG") = large.delay_sec(w.pair=="ECG")+.040;
 other = w;
 other.delay_sec(w.pair=="EOG_bipolar") = other.delay_sec(w.pair=="EOG_bipolar")+.020;
 check = @(x,y) fit_recording_drift(x,c,{},"continuous",[],y);
 id = 'fit_physiology_alignment:ConflictingEstimates';
-verifyError(testCase,@()check(w,single),id)
+verifyError(testCase,@()check(w,missing),id)
 verifyError(testCase,@()check(large,p),id)
 verifyError(testCase,@()check(other,p),id)
-% A constant lead shift or a change that happens only once cannot be
-% attributed to repeated body positions.
-for change = [0 .008]
-    bad = w;
-    idx = w.pair=="ECG";
-    t = w.time_sec(idx);
-    bad.delay_sec(idx) = .4+3e-6*t+.016+change*(t>6000);
-    verifyError(testCase,@()check(bad,p),id)
-end
+% A new discrepancy halfway through a single position is not constant.
+[bad,~,single] = fixture(["Mastoid","ECG"],16,16);
+single.codes(:) = 3;
+single.episodes(:) = 1;
+idx = bad.pair=="ECG" & bad.time_sec>6000;
+bad.delay_sec(idx) = bad.delay_sec(idx)+.008;
+verifyError(testCase,@()check(bad,single),id)
 verifyError(testCase,@()fit_recording_drift(w,c,{},"leading",[],p),id)
+end
+
+function testConstantBiasHoldsOutTimeAndFreezesDelivery(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],16,16);
+p.codes(:) = 0;
+p.episodes(:) = 1;
+% In one continuous position, a held tenth may never train its own bias.
+test = w.pair=="ECG" & w.time_sec<1200;
+w.delay_sec(test) = w.delay_sec(test)+.003;
+p.collect = @(~) error('Unexpected waveform read');
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+verifyEqual(testCase,f.secondary_ecg.method,"paired block constant")
+verifyEqual(testCase,f.reference,"Mastoid")
+verifyEqual(testCase,physiology_delay(f,w.time_sec),.4+3e-6*w.time_sec,'AbsTol',1e-10)
+z = f.secondary_ecg.windows;
+verifyEqual(testCase,z.expected_sec,.016*ones(height(z),1),'AbsTol',1e-10)
+verifyEqual(testCase,z.error_sec,.003*(z.bin==1),'AbsTol',1e-10)
+verifyEqual(testCase,z.train_count(1),sum(f.secondary_ecg.blocks.windows(2:end)))
+verifyEmpty(testCase,validate_secondary_ecg(w,f,p,false))
+after = w;
+after.delay_sec = after.delay_sec-physiology_delay(f,w.time_sec);
+[~,~,issue] = verify_physiology_alignment(w,after,f,c.duration_sec,[]);
+verifyEmpty(testCase,issue)
+after.delay_sec(after.pair=="ECG") = 0;
+[~,~,issue] = verify_physiology_alignment(w,after,f,c.duration_sec,[]);
+verifyNotEmpty(testCase,issue)
+end
+
+function testConstantBiasCannotBorrowAcrossSegments(testCase)
+[w,c,p] = fixture(["EOG_M2","ECG"],17,17);
+late = w.time_sec>=6000;
+w.segment(late) = 2;
+c.start_sec(2,1) = 6000;
+w.local_sec(late) = w.time_sec(late)-6000;
+w.delay_sec(late & w.pair=="ECG") = w.delay_sec(late & w.pair=="ECG")-.003;
+f = fit_recording_drift(w,c,{},"continuous",[],p);
+z = f.secondary_ecg.windows;
+verifyEqual(testCase,z.expected_sec,.017-.003*(z.segment==2),'AbsTol',1e-10)
+% Even when 90% of the night has a validated comparison, a separate
+% short segment cannot inherit its neighbor's constant.
+late = w.time_sec>=10800;
+c.start_sec(2) = 10800;
+w.segment = 1+late;
+w.local_sec = w.time_sec-10800*late;
+verifyError(testCase,@()fit_recording_drift(w,c,{},"continuous",[],p), ...
+    'fit_physiology_alignment:ConflictingEstimates')
+end
+
+function testSparseSegmentCannotHideLaterConflictOrViceVersa(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],17,17);
+c.start_sec = [0;6000];
+w.segment = 1+(w.time_sec>=6000);
+w.local_sec = w.time_sec-6000*(w.segment-1);
+p.episodes = w.segment;
+p.codes(:) = 3;
+p.collect = @(~) error('A measured conflict must prevent pooling.');
+for sparse = [1 2]
+    bad = w;
+    drop = w.segment==sparse & w.pair=="Mastoid" & mod(w.time_sec,1200)>240;
+    bad.status(drop) = "weak";
+    conflict = w.segment~=sparse & w.pair=="ECG" & w.local_sec>=2400 & w.local_sec<3600;
+    bad.delay_sec(conflict) = bad.delay_sec(conflict)+.007;
+    verifyError(testCase,@()fit_recording_drift(bad,c,{},"continuous",[],p), ...
+        'fit_physiology_alignment:ConflictingEstimates')
+end
 end
 
 function testAdjustedECGCanPartiallySupportScalpTiming(testCase)
@@ -162,6 +224,29 @@ verifyEqual(testCase,unique(f.secondary_ecg.windows.era),[1;2])
 w.delay_sec(late & w.pair=="ECG") = w.delay_sec(late & w.pair=="ECG")-.019;
 verifyError(testCase,@()fit_recording_drift(w,c,{},"continuous",[],p), ...
     'fit_physiology_alignment:ConflictingEstimates')
+end
+
+function testConstantBiasRespectsRestartAndLocalHoldouts(testCase)
+[w,c,p] = fixture(["Mastoid","ECG"],17,17);
+c.start_sec = [0;6030];
+c.restarts = table(1,2,5970,6030,5970,6030,'VariableNames', ...
+    {'before_segment','after_segment','gap_start_sec','gap_end_sec','flat_start_sec','flat_end_sec'});
+late = w.time_sec>=6030;
+w.segment(late) = 2;
+w.local_sec(late) = w.time_sec(late)-6030;
+p.codes(:) = 3;
+p.episodes = w.segment;
+for step = [0 .160]
+    current = w;
+    current.delay_sec(late) = current.delay_sec(late)+step;
+    f = fit_recording_drift(current,c,{},"continuous",[],p);
+    verifyEqual(testCase,f.reference,"Mastoid")
+    verifyEqual(testCase,f.restarts.shift_sec,step,'AbsTol',1e-10)
+    verifyEqual(testCase,f.secondary_ecg.shifts_sec,step,'AbsTol',1e-10)
+    z = f.secondary_ecg.windows;
+    verifyEqual(testCase,unique(z.era),[1;2])
+    verifyEqual(testCase,z.expected_sec,.017*ones(height(z),1),'AbsTol',1e-10)
+end
 end
 
 function testPassingAndECGOnlyCasesUnchanged(testCase)

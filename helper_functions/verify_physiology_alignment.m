@@ -181,6 +181,21 @@ base = confirmed(confirmed.pair==timing.reference & confirmed.status=="accepted"
 score.paired_error_sec = nan(height(ecg),1);
 shared = found & score.confirmed & isfinite(score.difference_sec);
 score.paired_error_sec(shared) = score.delivered_error_sec(shared)-base.delay_sec(idx(shared));
+% A constant pools paired evidence across positions within an interval.
+% Keep checking ECG itself even in positions with no direct scalp pairs.
+if ismember('validation_group',score.Properties.VariableNames)
+    native = findgroups(score.segment,score.era,code);
+    for k = unique(native(score.calibration=="constant"))'
+        use = score.interior & native==k;
+        ok = use & score.confirmed;
+        if nnz(ok)<.8*nnz(use) || exceeds(score.delivered_error_sec(ok)) || exceeds(score.reproduction_sec(ok))
+            issue = MException('verify_physiology_alignment:ECGPosition', ...
+                'A fixed ECG bias failed to reproduce in one body position after resampling.');
+            return
+        end
+    end
+    code = score.validation_group;
+end
 group = findgroups(score.segment,score.era,code);
 for k = [0;unique(group(isfinite(group)))]'
     use = score.interior & (k==0 | group==k);
