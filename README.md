@@ -748,22 +748,26 @@ more than 150 ms away. A second local maximum 15–150 ms away that reaches
 90% of the best peak is also ambiguous. This check helps distinguish nearby
 opposite-polarity QRS peaks. A quadratic interpolation refines the peak location.
 
-#### Keep a consistent ECG polarity within each segment
+#### Keep consistent ECG and EOG polarities within each segment
 
 Two opposite peaks of the same QRS complex can trade places as the
-strongest peak. This can look like a timing jump. After the ordinary
-window checks, [filter_ecg_polarity](helper_functions/filter_ecg_polarity.m)
-counts the signs of **accepted ECG peaks only** in the usable interval.
-The provisional rule requires at least 20 accepted windows and at least
-80% of them with the same sign. Either sign can win independently in
-each segment. EOG measurements do not enter the vote.
+strongest peak. EOG comparisons can also switch signs, including in
+windows recovered by the clipping mask. Both can look like timing jumps.
+After the ordinary window checks, each segment gets independent votes for
+[ECG](helper_functions/filter_ecg_polarity.m) and
+[EOG_M2 and EOG_bipolar](helper_functions/filter_eog_polarity.m).
+Each [vote](helper_functions/filter_peak_polarity.m) requires at least
+20 accepted windows for that comparison and at least 80% with the same sign.
+The segment MAT file saves the ECG sign in `ecg_polarity` and the eye
+signs in `eog_polarity`, ordered `[EOG_M2 EOG_bipolar]`. The 10 s and 20 s
+refinement grids reuse the same votes. Mastoid measurements are unchanged.
 
 The CSV retains the original delay and correlation for each excluded
 window with status `polarity mismatch`. The code never substitutes a
-secondary peak or recovers a previously rejected window. If the vote is
-inconclusive, the original measurements and polarity checks stay in force.
+secondary peak or recovers a previously rejected window.
 An undecided ECG vote prevents that segment's ECG from proposing or
-confirming a local rate change. Mastoid and both EOG comparisons remain eligible.
+confirming a local rate change. An undecided EOG vote preserves the original
+peak evidence for the usual local and recording-wide consistency checks.
 The interruption scan, coverage checks and fits use the retained windows.
 The fit still needs at least 20 windows after filtering.
 
@@ -1907,8 +1911,8 @@ plots.
 
 The pipeline remeasures the resampled signals at the original window
 centers. Each segment excludes unsupported edges and the first and last
-60 seconds of supported data to avoid filter transients. ECG reuses the
-original polarity decision. No second correction is fitted.
+60 seconds of supported data to avoid filter transients. ECG and both EOG
+comparisons reuse their original polarity decisions. No second correction is fitted.
 
 [verify_physiology_alignment](helper_functions/verify_physiology_alignment.m)
 requires 80% of the reference's previously accepted interior windows to

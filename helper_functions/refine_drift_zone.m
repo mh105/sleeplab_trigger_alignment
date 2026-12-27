@@ -1,5 +1,5 @@
 function probe = refine_drift_zone(candidate,interval,polarity,segment,eeg,edf, ...
-    header,signal_headers,signals,overrides)
+    header,signal_headers,signals,overrides,eog_polarity)
 %REFINE_DRIFT_ZONE Remeasure one neighborhood on this segment's EDF clock.
 % All observations stay local until the selected knots enter the pooled fit.
 % Two window lengths are sensitivity checks on the same data, never pooled.
@@ -19,7 +19,8 @@ probe.polarity = polarity;
 for width = [10 20]
     w = measure_physiology_lags(segment,eeg,edf,header,signal_headers,signals, ...
         overrides,[],limits,width);
-    % A short probe cannot establish or change the segment-wide ECG sign.
+    % A short probe cannot establish or change the segment-wide signs.
+    if nargin>=11, w = filter_eog_polarity(w,eog_polarity); end
     if polarity==0
         w.status(w.pair=="ECG" & w.status=="accepted") = "undecided polarity";
     end

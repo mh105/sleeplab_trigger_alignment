@@ -294,11 +294,18 @@ for s = 1:n_segments
     physiology_window_sec = range_report.physiology_window_sec(s);
     channel_quality = qualities{s};
     ecg_polarity = polarities(s);
+    eog_polarity = clock.eog_polarity(s,:);
     ecg = measurements{s}(measurements{s}.pair == "ECG",:);
     fprintf(['Segment %d, %d s windows, ECG polarity %+.0f (0 = undecided). ' ...
         '%d accepted, %d opposite-polarity windows excluded.\n'], ...
         s,physiology_window_sec,ecg_polarity,nnz(ecg.status == "accepted"), ...
         nnz(ecg.status == "polarity mismatch"))
+    eye_pairs = ["EOG_M2" "EOG_bipolar"];
+    for j = 1:numel(eye_pairs)
+        status = measurements{s}.status(measurements{s}.pair==eye_pairs(j));
+        fprintf('  %s polarity %+.0f, %d accepted, %d opposite-polarity windows excluded.\n', ...
+            eye_pairs(j),eog_polarity(j),nnz(status=="accepted"),nnz(status=="polarity mismatch"))
+    end
     writetable(measurements{s},[report_base{s} '.csv'])
     for pair = physiology_pairs()
         recovered = measurements{s}.pair==pair & measurements{s}.masked;
@@ -315,7 +322,7 @@ for s = 1:n_segments
     end
     save([report_base{s} '.mat'],'segment','trigger_residuals','channel_mapping', ...
         'channel_quality','trigger_Fs','edf_Fs','trigger_mode','range_mode', ...
-        'usable_sec','ecg_polarity','physiology_window_sec')
+        'usable_sec','ecg_polarity','eog_polarity','physiology_window_sec')
 end
 
 % 4.5) One additional physiological correction across elapsed EDF time.
@@ -340,9 +347,9 @@ if trigger_mode=="continuous" && clock.usable_sec(2)==clock.duration_sec
     if ~isempty(proposal)
         fprintf('  Testing sustained %s drift through recording end near %.2f min in segment %d.\n', ...
             proposal.pair,proposal.clock.zones(1)/60,s)
-        measure = @(width) measure_physiology_lags(matched_segments(s,:),eeg_input, ...
+        measure = @(width) filter_eog_polarity(measure_physiology_lags(matched_segments(s,:),eeg_input, ...
             edf_input,header_all,signalHeader_all,signalCell_all,channel_overrides,[], ...
-            proposal.interval_sec,width);
+            proposal.interval_sec,width),clock.eog_polarity(s,:));
         [terminal,failure] = refine_terminal_drift(proposal,measure(10),measure(20),polarities(s));
         if ~isempty(terminal)
             terminal.segment = s;
@@ -381,7 +388,7 @@ if trigger_mode=="continuous" && isempty(failure)
         candidate = table(s,center,edge,'VariableNames',{'segment','center_sec','edge'});
         p = refine_drift_zone(candidate,limits,polarities(s), ...
             matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
-            signalCell_all,channel_overrides);
+            signalCell_all,channel_overrides,clock.eog_polarity(s,:));
         if isempty(p), continue, end
         probes{end+1} = p; %#ok<AGROW>
         z = p.fit.zone;
@@ -423,7 +430,7 @@ while ~isempty(candidates) && isempty(failure)
         candidate.pair,1000*candidate.contrast_sec,group.center_sec(best)/60,s)
     probe = refine_drift_zone(candidate,limits,polarities(s), ...
         matched_segments(s,:),eeg_input,edf_input,header_all,signalHeader_all, ...
-        signalCell_all,channel_overrides);
+        signalCell_all,channel_overrides,clock.eog_polarity(s,:));
     probe.clinical_interval_sec = limits;
     % If this group needs the common-clock fallback, check every proposing
     % signal at its own center, including proposals merged during refinement.
@@ -844,7 +851,7 @@ figure_cleanup{end+1} = save_and_track_alignment_figure( ...
     clinical_directory,subject_code,6,reshape([compose("seg%02d_1_trace",ids); ...
     compose("seg%02d_2_spectrum",ids)],[],1));
 
-% Remeasure the delivered signals using the same windows and ECG polarity.
+% Remeasure the delivered signals using the same windows and frozen votes.
 % Filtering and edge masks stay local. The acceptance criteria apply once.
 remeasured = cell(n_segments,1);
 moments = cell(n_segments,1);
@@ -855,6 +862,8 @@ for s = 1:n_segments
     delivered.data = resampled_eeg_segment_data{s};
     delivered.labels = resampling_names;
     delivered.valid_range = valid_range;
+    filter_delivered = @(w) filter_eog_polarity(filter_ecg_polarity(w,polarities(s)), ...
+        clock.eog_polarity(s,:));
     after = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
         signalHeader_all,signalCell_all,{},delivered,usable_intervals(s,:));
     if ~isempty(pool_pairs)
@@ -873,13 +882,13 @@ for s = 1:n_segments
         for width = [10 20]
             fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
                 signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,width);
-            probes{k}.("after"+width) = filter_ecg_polarity(fine,polarities(s));
+            probes{k}.("after"+width) = filter_delivered(fine);
         end
     end
     if ~isempty(terminal) && terminal.segment==s
         fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
             signalHeader_all,signalCell_all,{},delivered,terminal.interval_sec,terminal.width_sec);
-        terminal.delivered = filter_ecg_polarity(fine,polarities(s));
+        terminal.delivered = filter_delivered(fine);
         [terminal.verification,zone_issue,terminal.confirmed] = verify_terminal_drift( ...
             terminal.before,terminal.delivered,terminal.edges,terminal.width_sec, ...
             terminal.pair,terminal.witnesses,terminal.validation);
@@ -903,7 +912,7 @@ for s = 1:n_segments
         else
             fine = measure_physiology_lags(matched_segments(s,:),[],edf_input,header_all, ...
                 signalHeader_all,signalCell_all,{},delivered,probe.interval_sec,probe.width_sec);
-            fine = filter_ecg_polarity(fine,polarities(s));
+            fine = filter_delivered(fine);
             fine = fine(fine.pair==probe.pair,:);
         end
         probe.position_bias_sec = ecg_drift_bias(recording_fit,k);
@@ -926,7 +935,7 @@ for s = 1:n_segments
         if isempty(zone_failure), zone_failure = issue; end
     end
     clear delivered
-    remeasured{s} = filter_ecg_polarity(after,polarities(s));
+    remeasured{s} = filter_delivered(after);
     writetable(remeasured{s},[report_base{s} '_delivered.csv'])
     if include_cardiac
         resampled_eeg_segment_data{s}(end,:) = [];
@@ -1113,13 +1122,16 @@ n = height(segments);
 measurements = cell(n,1);
 qualities = cell(n,1);
 polarities = zeros(n,1);
+eog_polarities = zeros(n,2);
 for s = 1:n
     [w,qualities{s}] = measure_physiology_lags(segments(s,:),eeg,edf, ...
         header,signal_headers,signals,overrides,[],usable(s,:));
-    [measurements{s},polarities(s)] = filter_ecg_polarity(w);
+    [w,polarities(s)] = filter_ecg_polarity(w);
+    [measurements{s},eog_polarities(s,:)] = filter_eog_polarity(w);
 end
 [pooled,clock] = recording_physiology_windows(measurements,segments,edf.trigger_Fs,usable);
 clock.ecg_polarity = polarities;
+clock.eog_polarity = eog_polarities;
 end
 
 function [q,failure] = check_recording_clock(fit,clock,intervals,pooled,segments,measurements,eeg,terminal)
