@@ -970,22 +970,25 @@ overlapping interval must fall between half and twice the fitted extra
 rate, in the same direction. Withheld predictions must beat both simpler
 models for each signal and stay within a 5 ms spread across refits.
 
-**Changes underway at the first matched trigger.** The rapid detector
+**Changes at either matched trigger boundary.** The interior rapid detector
 tests two short medians about 11 minutes apart. A slow change can stay
 below its 8 ms contrast even when it accumulates appreciable delay over
 an hour. The interior search needs a prior flank, which is unavailable
 at time zero. An additional search therefore anchors the start at the
 first matched trigger and estimates only the change observed from there.
 It cannot determine when the physical change began before that trigger.
+At the final matched trigger, mirror both time and delay to perform the
+same test in reverse. Convert the result back to forward EDF time so a
+positive increment still means increasing HD delay.
 
-- Search only when the usable interval includes time zero. Use at most
-  the first 150 minutes of the first uninterrupted segment, stopping
-  before any previously accepted zone. Never re-anchor at a later usable
-  boundary or after a disconnect.
-- Search for the return to ordinary drift at minutes 10–90 in one-minute
+- Search only at a true matched endpoint included in the usable interval.
+  Use up to 150 minutes in the adjacent uninterrupted segment, stopping
+  at any previously accepted zone. A shortened usable interval, an
+  interior disconnect or a clinical restart cannot supply an endpoint.
+- Search for the free boundary 10–90 minutes from the endpoint in one-minute
   increments. Each supporting signal needs a measurement in the first
   two minutes, coverage in the first and last thirds of the ramp, and
-  subsequent evidence spanning at least 20 minutes or half the ramp
+  ordinary evidence spanning at least 20 minutes or half the ramp
   duration, whichever is longer. Withhold contiguous blocks and reject
   endpoint changes over 5 minutes or a quarter of the ramp duration,
   whichever is larger.
@@ -999,9 +1002,10 @@ limits of each change. The `_sustained.csv`
 report gives the timing, witnesses and prediction errors. Step 6
 [checks both witnesses](helper_functions/verify_sustained_drift.m) before,
 inside and after the ramp and writes `_sustained_delivery.csv`. For a
-change starting at zero, the pre-ramp counts are zero. Step 6 checks
+change at the first or last trigger, the corresponding outside counts
+are zero. Step 6 checks
 coverage in both halves and compares reproduction errors in the first
-third with both the last third and the following ordinary interval.
+third from the endpoint with the opposite third and adjacent ordinary interval.
 Losing the evidence or failing to reproduce the change stops export.
 
 #### Drift that persists to the end of the recording

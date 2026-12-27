@@ -16,28 +16,37 @@ report = zones(index,{'segment','start_sec','end_sec','change_ms','pair'});
 report.pair(2:2:end) = zones.witness;
 report.status = repmat("verified",height(report),1);
 metrics = nan(height(report),9);
-t = before.time_sec;
 tested = before.status=="accepted" & isfinite(before.delay_sec);
 matched = tested & confirmed.status=="accepted" & isfinite(confirmed.delay_sec) & ...
     isfinite(confirmed.peak_r) & isfinite(before.peak_r) & ...
     before.peak_r~=0 & sign(confirmed.peak_r)==sign(before.peak_r);
-expected = before.delay_sec-physiology_delay(fit,t);
+expected = before.delay_sec-physiology_delay(fit,before.time_sec);
 err = 1000*(confirmed.delay_sec-expected);
 for k = 1:height(report)
     z = zones(index(k),:);
+    t = before.time_sec;
     u = z.start_sec;
     v = z.end_sec;
     use = before.segment==z.segment & before.pair==report.pair(k) & ...
         t>=z.left_sec & t<=z.right_sec;
+    % Only a final ramp has its right evidence limit at the ramp end.
+    % Work in distance from the last trigger so the same checks apply to
+    % both edges. Keep the error predictions on the original EDF clock.
+    terminal = v==z.right_sec;
+    if terminal
+        t = v-t;
+        v = v-u;
+        u = 0;
+    end
     spans = [t<u, t>=u & t<v, t>=v];
     n = sum(spans & (use & tested),1);
     keep = spans & (use & matched);
     count = sum(keep,1);
-    inside = t(keep(:,2));
+    inside = sort(t(keep(:,2)));
     % A long plateau cannot replace missing observations inside the ramp.
     covered = max(diff([u;inside;v]))<=.45*(v-u) && any(keep(:,3) & t<=v+600);
     if u==0
-        % There is no prior flank at the first trigger. Keep the original
+        % There is no outer flank at a recording edge. Keep the original
         % before/inside/after counts in the report, but test each half
         % separately. The recording edge can cost the first window.
         half = spans(:,2) & [t<v/2 t>=v/2];
@@ -67,6 +76,12 @@ for k = 1:height(report)
         changes = [median(err(late)) center(3)]-median(err(early));
         [~,worst] = max(abs(changes));
         change = changes(worst);
+    end
+    if terminal
+        % Export counts and signed changes in forward chronological order.
+        n = fliplr(n);
+        count = fliplr(count);
+        change = -change;
     end
     metrics(k,:) = [n count max(p95) max(abs(center)) change];
     if ~covered

@@ -55,6 +55,25 @@ for g = groups'
             report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
         end
     end
+    % Apply the same one-sided test from the final matched trigger.
+    % Reversing both time and delay preserves the signed extra rate and
+    % increment. An occupied terminal fit or a shortened end rules it out.
+    stop = clock.duration_sec;
+    if g(1)==numel(clock.start_sec) && g(2)==size(cuts,1) && clock.usable_sec(2)==stop
+        left = max([stop-150*60;x.time_sec(1);zones(:,2)]);
+        last = flipud(x(x.time_sec>=left,:));
+        last.time_sec = stop-last.time_sec;
+        last.delay_sec = -last.delay_sec;
+        c = candidate(last,true(height(last),1),0,0,(stop-left)/60,true);
+        if ~isempty(c)
+            c.left_sec = left;
+            c.start_sec = stop-c.end_sec;
+            c.end_sec = stop;
+            c.right_sec = stop;
+            zones(end+1,:) = [c.start_sec stop c.change_ms/1000]; %#ok<AGROW>
+            report = [report;removevars(c,'center_distance')]; %#ok<AGROW>
+        end
+    end
 end
 if ~isempty(zones)
     [zones,order] = sortrows(zones,1);
