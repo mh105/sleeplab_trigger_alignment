@@ -67,6 +67,19 @@ verifyTrue(testCase,any(contains(heading,'1.00 to 5.00 min') & ...
     contains(heading,'Mastoid, EOG_bipolar')))
 end
 
+function testIsolatedM2Warning(testCase)
+p = fixture();
+p.status = "retained";
+s = struct('witnesses',["Mastoid","EOG_bipolar"],'interval_sec',[60 300], ...
+    'max_abs_sec',.0158,'m2_warning',true);
+p.retention = struct('pair',"EOG_M2",'max_abs_sec',.0166,'secondary',s, ...
+    'gap',[],'status',"within tolerance");
+h = plot_drift_zone(p,[],[]);
+testCase.addTeardown(@delete,h)
+layout = findall(h,'Type','tiledlayout');
+verifyTrue(testCase,any(contains(string(layout.Title.String),'Suspected M2 noise')))
+end
+
 function testMastoidLocalFitAndCorroboration(testCase)
 p = fixture();
 p.pair = "Mastoid";

@@ -43,6 +43,9 @@ if probe.status=="retained" && isfield(probe,'retention') && isfield(probe.reten
             '   |   Held-out %s fit %.2f ms'],q.pair,1000*q.max_abs_sec,q.pair,1000*s.max_abs_sec);
         heading(end+1,1) = sprintf('Fit excludes %.2f to %.2f min   |   Common clock supported by %s', ...
             s.interval_sec(1)/60,s.interval_sec(2)/60,strjoin(s.witnesses,', '));
+        if isfield(s,'m2_warning') && s.m2_warning
+            heading(end+1,1) = "Suspected M2 noise   |   Mastoid, bipolar EOG and ECG agree at each disputed peak";
+        end
     end
 end
 title(layout,heading,'Interpreter','none','FontSize',15)

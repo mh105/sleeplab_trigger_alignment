@@ -61,6 +61,88 @@ mustStop(testCase,p,w,fit)
 mustStop(testCase,p,w,fit)
 end
 
+function testIsolatedM2PeakHasThreeDirectComparisons(testCase)
+[p,w,clock] = m2Fixture();
+[fit,p,issue] = fit_recording_drift(w,clock,p,"continuous");
+assertEmpty(testCase,issue)
+verifyEqual(testCase,fit.reference,"Mastoid")
+verifyEqual(testCase,[fit.offset_sec fit.drift_sec_per_sec],[0 0],'AbsTol',1e-12)
+verifyEmpty(testCase,fit.zones)
+for k = 1:2
+    q = p{k}.retention.secondary;
+    verifyTrue(testCase,q.m2_warning)
+    verifyEqual(testCase,q.max_abs_sec,.0156,'AbsTol',1e-12)
+    verifyEqual(testCase,q.peak_support_sec.time_sec,[44.5;45.5]*60)
+    verifyEqual(testCase,q.peak_support_sec.ECG,[.002;.002],'AbsTol',1e-12)
+    verifyEqual(testCase,sort(q.witnesses(:)),["EOG_bipolar";"Mastoid"])
+end
+[after,issue] = verify_retained_drift(p,w,fit,w);
+assertEmpty(testCase,issue)
+verifyTrue(testCase,after{1}.retention_delivery.secondary.m2_warning)
+end
+
+function testM2WarningRequiresLocalAgreementAndRecovery(testCase)
+[p,w,~,fit] = m2Fixture();
+peak = w.time_sec==44.5*60;
+for pair = ["ECG" "Mastoid" "EOG_bipolar"]
+    bad = w;
+    bad.status(peak & w.pair==pair) = "weak";
+    mustStop(testCase,p,bad,fit)
+end
+% Pairwise disagreement can be present inside the absolute clock limit.
+bad = w;
+bad.delay_sec(peak & w.pair=="ECG") = .012;
+bad.delay_sec(peak & w.pair=="Mastoid") = -.005;
+mustStop(testCase,p,bad,fit)
+% A longer excursion lacks recovery within the allowed 180 s.
+bad = w;
+bad.delay_sec(w.pair=="EOG_M2" & w.time_sec==46.5*60) = -.0186;
+bad.status(w.pair=="ECG" & w.time_sec==46.5*60) = "accepted";
+mustStop(testCase,p,bad,fit)
+bad = p;
+bad{1}.polarity = 0;
+mustStop(testCase,bad,w,fit)
+fit.secondary_ecg = struct('global_check',true);
+mustStop(testCase,p,w,fit)
+end
+
+function testM2WarningRechecksEvidenceAtDelivery(testCase)
+[p,w,~,fit] = m2Fixture();
+[p,issue] = verify_retained_drift(p,w,fit);
+assertEmpty(testCase,issue)
+ecg = w.pair=="ECG" & w.time_sec==45.5*60;
+bad = w;
+bad.status(ecg) = "unconfirmed";
+mustStop(testCase,p,w,fit,bad)
+bad = w;
+bad.peak_r(ecg) = -.7;
+mustStop(testCase,p,w,fit,bad)
+bad = w;
+bad.delay_sec(ecg) = -.016;
+mustStop(testCase,p,w,fit,bad)
+% Still within 15 ms of both scalp comparisons, but 16 ms from its own
+% original +2 ms observation. A sparse ECG has no flanks to expose this.
+bad.delay_sec(ecg) = -.014;
+mustStop(testCase,p,w,fit,bad)
+bad = p;
+bad{1}.after10.status(bad{1}.after10.pair=="EOG_bipolar") = "weak";
+mustStop(testCase,bad,w,fit,w)
+end
+
+function [p,w,clock,fit] = m2Fixture()
+[p,w,clock,fit] = fixture();
+% A 3 ms recording-wide difference leaves an isolated 15.6 ms error.
+% ECG agrees directly at both peaks but lacks dense fine-grid coverage.
+w.delay_sec(w.pair=="EOG_M2" & disputed(w)) = -.0186;
+ecg = w.pair=="ECG" & disputed(w);
+w.status(ecg) = "accepted";
+w.delay_sec(ecg) = .002;
+for k = 1:2
+    p{k}.after10 = p{k}.windows10;
+    p{k}.after20 = p{k}.windows20;
+end
+end
+
 function testLocalSupportCannotBeInferredFromFullFits(testCase)
 [p,w,~,fit] = fixture();
 for pair = ["Mastoid" "EOG_bipolar"]

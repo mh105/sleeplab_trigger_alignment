@@ -1149,8 +1149,9 @@ The gap exception above cannot be combined with this check.
    Repeat the normal fit checks with the original rate changes and restart
    boundaries fixed. The primary and secondary methods must still qualify
    and agree. The secondary prediction must be within 15 ms of the applied
-   clock. Its peak error and the difference between its flank medians must
-   both be within 15 ms on the withheld regular windows.
+   clock. The difference between its flank medians must be within 15 ms on
+   the withheld regular windows. The same limit applies to peak error
+   except for the isolated EOG_M2 case below.
 2. Require the primary and at least one other agreeing full fit to support
    the common clock locally. Each needs consistent polarity, evidence in
    both flanks and the center, a regular measurement at every disputed
@@ -1165,11 +1166,27 @@ The gap exception above cannot be combined with this check.
    flank at a disputed center blocks the exception. The 8 ms threshold
    follows the minimum contrast in the initial drift scan.
 
+**An isolated EOG_M2 excursion can generate a suspected M2 noise warning.**
+With Mastoid as the reference, EOG_M2 can exceed 15 ms against its own
+held-out prediction only at centers already over the common-clock limit.
+The disputed centers must form a single run bracketed by in-limit
+observations at most 180 s apart. All flank, coverage and contradiction
+checks above still apply. Mastoid and bipolar EOG must each provide full
+local support on the regular and fine grids. At every disputed regular
+center require direct agreement among Mastoid, bipolar EOG and ECG within
+15 ms of the clock and of one another. ECG needs a full agreeing raw fit
+and the segment's locked polarity. Sparse ECG between these centers is
+acceptable. A position-corrected global ECG comparison cannot supply this
+evidence. The warning identifies a discrepancy specific to EOG_M2. It
+does not establish which electrode caused it or change the sample timing.
+
 If the checks pass, retain the original clock and issue a warning. The
 zone plot shows the common-clock peak, held-out peak, omitted interval
 and supporting comparisons. The recording MAT file stores the frozen
 predicted difference and supporting methods and widths in
 `probes{k}.retention(j).secondary`. The field is empty for ordinary cases.
+For suspected M2 noise, `m2_warning` marks the exception and
+`peak_support_sec` records the three simultaneous residuals in seconds.
 
 After resampling, require at least 80% of the original accepted observations
 on the regular grid to be confirmed at the same times with the same pair
@@ -1179,6 +1196,9 @@ and polarity. A secondary exception requires all original disputed centers
 and the same supporting methods and widths. Subtract the frozen difference
 between the held-out and applied fits from the delivered secondary lags.
 Each disputed peak must also reproduce its original residual within 15 ms.
+For an M2 warning, repeat the three-way comparison at the same centers
+and require each supporting residual to reproduce within 15 ms.
+A new held-out error over 15 ms blocks export.
 Save the repeated checks in `retention_delivery`. No new peak exception
 can be introduced at delivery. A new long gap requires review. Repeat
 the limits on both original and delivered residuals for these matches.

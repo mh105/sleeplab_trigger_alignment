@@ -64,9 +64,31 @@ adjusted = residual(matched,:)-expected(matched);
 left = w.local_sec(matched)<c.center_sec-180;
 right = w.local_sec(matched)>=c.center_sec+180;
 flank = median(adjusted(right,:),1)-median(adjusted(left,:),1);
-if any(~isfinite(adjusted) | abs(adjusted)>0.015,'all') || any(abs(flank)>0.015)
+if any(~isfinite(adjusted),'all') || any(abs(flank)>0.015)
     reason = "Held-out "+c.pair+" prediction or flank change exceeds 15 ms";
     return
+end
+% Only a short, isolated E1-M2 excursion can exceed its own prediction.
+% Preserve the prediction, both flank tests and the applied clock. Never
+% extend the exception to a new center or introduce it at delivery.
+over = abs(adjusted)>0.015;
+m2_warning = any(over(:,1));
+if any(over(:,end) & ~over(:,1)) || (m2_warning && delivery && ...
+        (~isfield(prior,'m2_warning') || ~prior.m2_warning))
+    reason = "New held-out peak exceeds 15 ms after resampling";
+    return
+end
+direct = table();
+if m2_warning
+    at = find(disputed(matched));
+    t = w.local_sec(matched);
+    if c.pair~="EOG_M2" || fit.reference~="Mastoid" || ...
+            any(over(:,1) & ~disputed(matched)) || any(diff(at)~=1) || ...
+            at(1)==1 || at(end)==numel(t) || t(at(end)+1)-t(at(1)-1)>180
+        reason = "Held-out "+c.pair+" prediction exceeds 15 ms";
+        return
+    end
+    direct = table(w.time_sec(disputed),'VariableNames',{'time_sec'});
 end
 peaks = w.local_sec(disputed);
 direction = sign(residual(disputed,1));
@@ -111,6 +133,14 @@ for pair = others(ismember(others,reliable) & others~=c.pair)
         polarity = sign(b.peak_r(use));
         [covered(g),conflict] = local_evidence(t,r,polarity, ...
             c.center_sec,span,peaks,direction,widths(g),g==1);
+        if m2_warning && g==1 && ismember(pair,fit.support)
+            % ECG may be sparse between peaks. Require the locked sign
+            % and a direct observation at every disputed regular center.
+            [found,i] = ismember(peaks,t);
+            if all(found) && (pair~="ECG" || all(polarity(i)==p.polarity))
+                direct.(pair) = r(i);
+            end
+        end
         if g==1 && covered(g), regular_sign = polarity(1); end
         covered(g) = covered(g) && nnz(use)>=0.8*count && polarity(1)==regular_sign;
         if position && g==1 && pair==fit.reference
@@ -147,9 +177,28 @@ if ~ismember(fit.reference,witnesses) || (~position && numel(witnesses)<2) || ..
     reason = "Insufficient local support for the primary clock";
     return
 end
+if m2_warning
+    pairs = ["Mastoid" "EOG_bipolar" "ECG"];
+    if ~all(ismember(pairs(1:2),witnesses)) || ...
+            ~all(ismember(pairs,string(direct.Properties.VariableNames)))
+        reason = "Missing Mastoid, bipolar EOG or ECG support at an EOG_M2 peak";
+        return
+    end
+    delays = direct{:,pairs};
+    if any(max(delays,[],2)-min(delays,[],2)>0.015)
+        reason = "Mastoid, bipolar EOG and ECG disagree at an EOG_M2 peak";
+        return
+    end
+    if delivery && (~isequal(direct.time_sec,prior.peak_support_sec.time_sec) || ...
+            any(abs(delays-prior.peak_support_sec{:,pairs})>0.015,'all'))
+        reason = "Supporting measurements changed at an EOG_M2 peak after resampling";
+        return
+    end
+end
 check = struct('interval_sec',interval,'time_sec',w.time_sec,'expected_sec',expected, ...
     'max_abs_sec',max(abs(adjusted),[],1), ...
-    'flank_sec',flank,'witnesses',witnesses,'fine_width_sec',fine_width);
+    'flank_sec',flank,'witnesses',witnesses,'fine_width_sec',fine_width, ...
+    'm2_warning',m2_warning,'peak_support_sec',direct);
 end
 
 function interval = disputed_interval(probes,c,windows,fit,interval,limits)
