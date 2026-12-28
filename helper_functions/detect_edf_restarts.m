@@ -182,7 +182,13 @@ for a = [floor(min(edges(:,1))*fs)-fs ceil(max(edges(:,2))*fs)]
         samples(c,:) = signals{c}(a+(1:fs));
     end
     spread = max(samples,[],1)-min(samples,[],1);
-    if ~all(isfinite(spread)) || median(spread)<=max(scale(:,3)), return, end
+    % Subtracting converted voltages can put a one-code difference just
+    % above one step. Restore integer distances on a common ADC grid.
+    step = max(scale(:,3));
+    if all(scale==scale(1,:),'all')
+        spread = round(spread/step)*step;
+    end
+    if ~all(isfinite(samples),'all') || median(spread)<=step, return, end
 end
 ok = true;
 end

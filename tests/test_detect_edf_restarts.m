@@ -164,6 +164,26 @@ end
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
+function testOneCodeSpreadAfterPhysicalConversion(testCase)
+args = fixture([150 150+2/256]);
+step = 2930/65535;
+% One code of channel variation in an otherwise identical calibration
+% trace. In floating point, the converted difference can exceed step.
+verifyGreaterThan(testCase,2001*step-2000*step,step)
+for c = 1:12
+    args{4}(c).physical_min = -1465;
+    args{4}(c).physical_max = 1465;
+    args{4}(c).digital_min = -32768;
+    args{4}(c).digital_max = 32767;
+    args{5}{c} = step*(2000+mod(c,2)+2*mod(1:400*256,2));
+    args{5}{c}(150*256+(1:2)) = 0;
+end
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+% A larger signal difference on the same grid must remain detectable.
+args{5}{1} = args{5}{1}+2*step;
+verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
+end
+
 function testInvalidMetadataCannotConfirmRestart(testCase)
 args = fixture([70 199]);
 for k = 1:7
