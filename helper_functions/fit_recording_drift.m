@@ -377,9 +377,26 @@ function fit = fit_clock(windows,clock,zones)
 % restricted model and recheck all boundaries, including zero shifts.
 r = table();
 if isfield(clock,'restarts'), r = clock.restarts; end
-fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r,clock.position);
-if isempty(r), return, end
 active = true(height(r),1);
+try
+    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r,clock.position);
+catch exception
+    % An outer interval contained in a single global holdout cannot
+    % support its own intercept. Across an existing padded trigger gap
+    % we can still test the more restrictive hypothesis of no change.
+    edges = clock.usable_sec(1)+[.1 .9]*diff(clock.usable_sec);
+    if ~strcmp(exception.identifier,'fit_physiology_alignment:RestartCoverage') || ...
+            height(r)~=1 || r.after_segment~=r.before_segment+1 || ...
+            ismember('coarse_sec',r.Properties.VariableNames) || ...
+            ~(r.gap_start_sec<edges(1) || r.gap_end_sec>=edges(2))
+        rethrow(exception)
+    end
+    fprintf('  One side of the trigger gap fits in one global bin. Testing continuity only.\n')
+    active(:) = false;
+    fit = fit_physiology_alignment(windows,clock.duration_sec,[],clock.usable_sec,zones,r(active,:),clock.position);
+    fit.restart_continuity_only = true;
+end
+if isempty(r), return, end
 while any(active)
     small = abs(fit.restarts.shift_sec)<=0.015;
     if ~any(small), break, end

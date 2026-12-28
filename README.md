@@ -798,15 +798,23 @@ outages that begin and end between consecutive pulses. An amplifier event,
 loss of a few leads or a timing difference alone cannot introduce a new offset.
 The following conservative thresholds are provisional.
 
-1. All 13 original clinical channels must be exactly constant together
-   for at least 10 seconds. These are
-   Fp1/2, F3/4, C3/4, O1/2, M1/2, E1/2 and ECG II. Each channel may have
-   its own constant value. Onset and recovery must each agree within one
-   second across channels. Each lead must vary and have finite samples in
-   the second immediately before and after its flatline. If the outage
-   overlaps a trigger gap, it must cover at least 80% of the gap between
-   two adjacent segments. Ambiguous overlaps produce a warning and cannot
-   individually authorize an offset change. No trigger gap is required within a segment.
+1. All 13 original clinical channels (Fp1/2, F3/4, C3/4, O1/2, M1/2,
+   E1/2 and ECG II) must be exactly constant together. Each can hold a
+   different value. The detector tests every adjacent pair of 256 Hz
+   frames, including all native ECG samples in each frame. Two equal
+   frames suffice. There is no minimum duration in seconds or minimum
+   fraction of a trigger gap. Onset and recovery must each agree within
+   one second across channels. Each lead must vary and have finite
+   samples in the second immediately before and after its flatline.
+   With EDF voltage limits available, exclude simultaneous scalp saturation
+   and periods with a common trace on all scalp leads. The median voltage
+   spread across scalp leads must exceed one digitization step in each
+   one-second flank.
+
+   An outage can occur inside a segment or overlap any part of the gap
+   between two adjacent segments. Multiple outages in one unmatched gap
+   can establish only one net change. A flatline spanning multiple gaps
+   produces a warning and cannot independently authorize a change.
    Omit measurement windows whose inputs or filter padding overlap the
    outage. Search for temporary rate changes separately on each side.
 2. A qualifying gap splits the intercept of the recording model. The
@@ -822,12 +830,20 @@ The following conservative thresholds are provisional.
    continue to apply. Refit the slope and offsets in each fold. The 10 ms stability
    limit includes every shift, and the 15 ms agreement limit applies to
    shifts across eligible pairs. Refit without shifts of 15 ms or less.
+   If one side of a single intersegment gap falls entirely within the
+   first or last whole-night bin, the separate offset cannot survive a
+   holdout. On that specific coverage failure, test the common clock
+   with a fixed zero shift. This option excludes wide-search retries.
 3. [Verify both sides](helper_functions/verify_edf_restarts.m) of each
    candidate, including zero shifts. Use only the neighboring uninterrupted
    observations within 30 minutes of the outer edges of the flatline and
    any trigger gap. Require
    at least five reference windows on each side, one within ten minutes
    on each side and at least 90% polarity agreement on each side.
+   For the fixed-zero test above, when the primary has fewer than five
+   observations on either side, use the highest-priority agreeing fit
+   with local coverage. Sparse primary observations must still agree.
+   Use the same local witness after resampling.
    Require an absolute residual 95th percentile, absolute median and
    difference between side medians of at most 15 ms. A conflicting change
    from another locally stable comparison stops export.
@@ -844,7 +860,8 @@ The flatline is masked even when the verified shift is zero. Across an
 existing trigger gap, keep the trigger-defined padding and apply the shift
 at the first paired pulse of the following segment. Both cases retain the
 new offset in later segments. The fit makes no estimate of when inside
-the outage the offset changed. Leading mode has no such correction.
+the outage the offset changed. A shared clinical outage in leading mode
+stops alignment for review because the projected clock lacks paired triggers.
 
 #### Retry after loss of all ordinary matches
 
@@ -861,8 +878,8 @@ unstable drift, missing corroboration and delivery failures never trigger it.
 
 For this retry only, successive shared flatlines separated by at most
 180 s may define one outage. Shared flatlines must occupy at least half
-that interval. Its span must cover at least 80% of any intervening trigger
-gap, and may span at most two adjacent segments. Exclude the **entire**
+that interval. It may span at most two adjacent segments, with any
+positive overlap sufficient for a trigger gap. Exclude the **entire**
 interval, including brief returns, from timing and HD substitution. Retain
 the original trigger fits and any longer trigger-defined padding.
 
@@ -1777,8 +1794,9 @@ corroborating pairs and local residuals on the recording clock. Times
 start at the first paired EDF pulse. The extra `step4_3_auxiliaryNN.png`
 figure shows the trigger discrepancy and local physiological checks.
 
-For a potential EDF restart, `_restart_candidates.csv` records the shared
-flatline and timing gap in seconds since the first paired EDF pulse. Equal
+For a potential EDF restart, `_clinical_flatlines.csv` records individual
+physical outages. `_restart_candidates.csv` records each proposed timing
+boundary and the associated gap in seconds since the first paired EDF pulse. Equal
 `before_segment` and `after_segment` identify a clinical outage inside one
 trigger segment. In this case the gap times are the flatline edges. The MAT
 file stores `recording_fit.local_holdout_p95_sec` for modeled shifts, with

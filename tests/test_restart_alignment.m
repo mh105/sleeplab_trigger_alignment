@@ -103,6 +103,88 @@ verifyError(testCase,@()fit_physiology_alignment(w,c.duration_sec,[],c.usable_se
     'fit_physiology_alignment:RestartCoverage')
 end
 
+function testContinuityAcrossOuterTriggerGapUsesAgreedClock(testCase)
+[w,c] = outer_gap();
+[fit,~,issue,r] = fit_recording_drift(w,c,{},'continuous');
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,fit.reference,"Mastoid")
+verifyEqual(testCase,fit.restarts.shift_sec,0)
+verifyEqual(testCase,fit.drift_sec_per_sec,7e-6,'AbsTol',1e-12)
+verifyEqual(testCase,r.reference,"ECG")
+verifyEqual(testCase,r.status,"verified")
+verifyGreaterThanOrEqual(testCase,min(r.matched_before,r.matched_after),5)
+after = w;
+after.delay_sec = w.delay_sec-physiology_delay(fit,w.time_sec);
+delivered = verify_edf_restarts(w,fit,after);
+verifyEqual(testCase,delivered.reference,"ECG")
+% A second well-sampled pair cannot rescue lost ECG matches at delivery.
+after.status(after.pair=="ECG" & after.segment==2) = "weak";
+[delivered,issue] = verify_edf_restarts(w,fit,after);
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:RestartEvidence')
+verifyEqual(testCase,delivered.reference,"ECG")
+verifyEqual(testCase,delivered.matched_after,0)
+end
+
+function testOuterGapRequiresEvidenceAndNoContradiction(testCase)
+[w,c] = outer_gap();
+alone = w(w.pair=="Mastoid",:);
+verifyError(testCase,@()fit_recording_drift(alone,c,{},'continuous'), ...
+    'fit_physiology_alignment:RestartEvidence')
+fit = fit_recording_drift(w,c,{},'continuous');
+rows = w.pair=="Mastoid" & w.segment==2;
+w.delay_sec(rows) = w.delay_sec(rows)+.030;
+[report,issue] = verify_edf_restarts(w,fit);
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:RestartEvidence')
+verifyEqual(testCase,report.conflict_pair,"Mastoid")
+end
+
+function testOpeningGapAlsoAllowsOnlyVerifiedContinuity(testCase)
+[w,c] = outer_gap(1080);
+[fit,~,issue,r] = fit_recording_drift(w,c,{},'continuous');
+verifyEmpty(testCase,issue)
+verifyEqual(testCase,fit.restarts.shift_sec,0)
+verifyEqual(testCase,r.reference,"Mastoid")
+verifyEqual(testCase,r.status,"verified")
+% No substitution when the reference has enough data but disagrees.
+rows = w.pair=="Mastoid" & w.segment==1;
+w.delay_sec(rows) = w.delay_sec(rows)+.030;
+[r,issue] = verify_edf_restarts(w,fit);
+verifyEqual(testCase,issue.identifier,'fit_physiology_alignment:RestartEvidence')
+verifyEqual(testCase,r.reference,"Mastoid")
+end
+
+function testNoContinuityFallbackForInsideOrWideRestart(testCase)
+[w,c] = late_restart(10920);
+c.start_sec = 0;
+verifyError(testCase,@()fit_recording_drift(w,c,{},'continuous'), ...
+    'fit_physiology_alignment:RestartCoverage')
+[w,c] = outer_gap();
+c.restarts.coarse_sec = 15;
+verifyError(testCase,@()fit_recording_drift(w,c,{},'continuous'), ...
+    'fit_physiology_alignment:RestartCoverage')
+end
+
+function [w,c] = outer_gap(left)
+% A padded gap with physiological continuity. Two other full fits agree
+% across the gap, even when the primary is sparse after a late gap.
+if nargin==0, left = 10920; end
+[w,c] = late_restart(left);
+c.restarts.after_segment = 2;
+c.start_sec = [0;c.restarts.gap_end_sec];
+right = w.time_sec>=c.start_sec(2);
+w.segment(right) = 2;
+w.local_sec(right) = w.time_sec(right)-c.start_sec(2);
+w.delay_sec(right) = w.delay_sec(right)-.982;
+w.pair(:) = "Mastoid";
+ecg = w;
+ecg.pair(:) = "ECG";
+ecg.delay_sec = ecg.delay_sec+.006;
+eye = w;
+eye.pair(:) = "EOG_bipolar";
+if left>c.duration_sec/2, w.status(right & w.local_sec>=200) = "weak"; end
+w = [w;ecg;eye];
+end
+
 function testRequireTwoInEveryThirdAndTenOverall(testCase)
 [w,c] = late_restart(9600);
 right = c.restarts.flat_end_sec;

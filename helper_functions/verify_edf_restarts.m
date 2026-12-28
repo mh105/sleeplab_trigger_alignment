@@ -36,8 +36,17 @@ if isfield(fit,'ecg_position') && isfield(fit.ecg_position,'refit') && fit.ecg_p
     residual(rows) = residual(rows)-expected_ecg_bias(fit,before(rows,:));
 end
 matched = accepted & valid & isfinite(residual);
-pairs = unique([string(fit.reference); before.pair],'stable');
 limit = 0.015;
+% A single outer trigger gap can permit a continuity test without a
+% separately fitted intercept. Only in this case can another agreeing
+% full fit stand in for sparse local measurements of the reference.
+continuity = isfield(fit,'restart_continuity_only') && fit.restart_continuity_only && ...
+    n==1 && report.shift_sec==0 && report.after_segment==report.before_segment+1;
+if continuity && nargin==3
+    % No switching witnesses in response to lost or changed matches.
+    report.reference = fit.restart_checks.reference;
+end
+pairs = unique([string(fit.reference); report.reference; before.pair],'stable');
 for i = 1:n
     % Clinical leads and the DC line can go flat at different times.
     % Exclude both the clinical outage and the unmatched trigger interval.
@@ -52,6 +61,9 @@ for i = 1:n
     if i<n
         adjacent = adjacent & t<min(report.flat_start_sec(i+1),report.gap_start_sec(i+1));
     end
+    if continuity && nargin==2
+        report.reference(i) = local_reference(before,fit,adjacent,left,right);
+    end
     for pair = pairs'
         use = adjacent & before.pair==pair;
         a = flank(left-t,use & before.segment==report.before_segment(i), ...
@@ -59,7 +71,18 @@ for i = 1:n
         b = flank(t-right,use & before.segment==report.after_segment(i), ...
             matched,residual,before.peak_r,limit);
         change = b.center-a.center;
-        if pair~=fit.reference
+        if pair~=report.reference(i)
+            if pair==fit.reference
+                % Sparse primary observations cannot prove continuity,
+                % but their measured delays must still agree with it.
+                if (a.count && ~a.consistent_sign) || (b.count && ~b.consistent_sign) || ...
+                        any([abs(a.center) abs(b.center) a.p95 b.p95 abs(change)]>limit) || ...
+                        (nargin==2 && (a.count<a.tested || b.count<b.tested))
+                    report.conflict_pair(i) = pair;
+                    report.status(i) = "conflicting sparse reference";
+                    break
+                end
+            end
             % A constant difference between leads cancels. A reliable
             % secondary comparison can still contradict the fitted shift.
             if a.stable && b.stable && abs(change)>limit
@@ -92,6 +115,25 @@ report = [report array2table(metrics,'VariableNames', ...
     'nearest_before_sec','nearest_after_sec','median_before_sec','median_after_sec', ...
     'p95_before_sec','p95_after_sec','residual_change_sec'})];
 if ~isempty(failure) && nargout<2, throw(failure), end
+end
+
+function pair = local_reference(w,fit,accepted,left,right)
+% Select by the original sampling coverage alone, before inspecting errors.
+pair = fit.reference;
+r = fit.restarts;
+a = accepted & w.segment==r.before_segment & w.time_sec<left & w.time_sec>=left-1800;
+b = accepted & w.segment==r.after_segment & w.time_sec>right & w.time_sec<=right+1800;
+if nnz(a & w.pair==pair)>=5 && nnz(b & w.pair==pair)>=5, return, end
+[names,order] = physiology_pairs();
+for p = names(order)
+    if ~ismember(p,fit.support), continue, end
+    use = w.pair==p;
+    if nnz(a & use)>=5 && nnz(b & use)>=5 && ...
+            any(a & use & w.time_sec>=left-600) && any(b & use & w.time_sec<=right+600)
+        pair = p;
+        return
+    end
+end
 end
 
 function f = flank(distance,use,matched,residual,peak,limit)
