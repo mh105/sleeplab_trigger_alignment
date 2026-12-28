@@ -1,14 +1,17 @@
-function [restarts,flatlines] = detect_edf_restarts(segments,edf,header,signal_headers,signals,trigger_mode)
+function [restarts,flatlines,observed] = detect_edf_restarts(segments,edf,header,signal_headers,signals,trigger_mode)
 %DETECT_EDF_RESTARTS Locate synchronous flatlines on the original EDF leads.
 % All seconds are relative to the first paired EDF pulse. Flat intervals
 % include the first constant sample and exclude the first recovered sample.
 % Inside one trigger segment the gap is the clinical outage alone. Across
 % two segments, retain the separate times of the matched trigger gap.
 % Candidate boundaries alone never establish an offset change.
-% FLATLINES preserves every physical outage, even when several share a gap.
-% In leading mode report observations only. There is no paired clock to
-% anchor a restart in the projected interval.
+% OBSERVED records all shared holds of at least one second. Only holds
+% with synchronized edges and active flanks enter FLATLINES and the fit.
+% In leading mode inspect only the measured pairs. A projected endpoint
+% cannot extend the search or authorize a restart correction.
 flatlines = zeros(0,2);
+observed = table('Size',[0 3],'VariableTypes',{'double','double','string'}, ...
+    'VariableNames',{'flat_start_sec','flat_end_sec','assessment'});
 restarts = table('Size',[0 6],'VariableTypes',repmat("double",1,6), ...
     'VariableNames',{'before_segment','after_segment','flat_start_sec', ...
     'flat_end_sec','gap_start_sec','gap_end_sec'});
@@ -48,33 +51,40 @@ end
 
 starts = (double(segments.edf_start_sample)-1)/edf.trigger_Fs;
 stops = (double(segments.edf_end_sample)-1)/edf.trigger_Fs;
+if strcmp(trigger_mode,'leading')
+    % In leading mode edf_end_sample includes the extrapolated tail.
+    if ~ismember('last_pair_sec',segments.Properties.VariableNames) || ...
+            ~positive_scalar(segments.last_pair_sec(end)), return, end
+    stops(end) = min(stops(end),starts(end)+segments.last_pair_sec(end));
+end
 if any(~isfinite([starts;stops])) || any(starts<0 | stops>=duration | starts>=stops) || ...
         any(stops(1:end-1)>=starts(2:end))
     return
 end
-% Search all leads jointly. The shortest observable flatline consists of
-% two equal successive samples on the slowest grid. Include every native
-% ECG sample, even when it falls between successive scalp samples.
+% The duration limit applies to the intersection of all 13 native
+% intervals, independently of the timing and spacing of the DC pulses.
+minimum_sec = 1;
 signals = signals(index);
-seeds = shared_runs(signals,rate,starts(1),stops(end));
-if isempty(seeds), return, end
-scale = scalp_scale(signal_headers(index(1:end-1)));
+seeds = shared_runs(signals,rate,starts(1),stops(end),minimum_sec);
 for k = 1:size(seeds,1)
     edges = nan(numel(required),2);
+    active = false(numel(required),1);
     for c = 1:numel(required)
-        edges(c,:) = native_edges(signals{c},rate(c),seeds(k,:),starts(1),stops(end));
-        if any(~isfinite(edges(c,:))), break, end
-    end
-    if any(~isfinite(edges),'all') || any(max(edges)-min(edges)>1)
-        continue
+        [edges(c,:),active(c)] = native_edges(signals{c},rate(c),seeds(k,:),starts(1),stops(end));
     end
     flat = [max(edges(:,1)) min(edges(:,2))];
-    if ~isempty(scale) && ~working_scalp(signals,edf.Fs,edges,flat,scale)
-        continue
-    end
+    if diff(flat)<minimum_sec, continue, end
     before = find(starts<flat(1),1,'last');
     after = find(stops>flat(2),1,'first');
     if isempty(before) || isempty(after), continue, end
+    assessment = "synchronous";
+    if any(max(edges)-min(edges)>1)
+        assessment = "different onset or recovery";
+    elseif ~all(active)
+        assessment = "insufficient flank activity";
+    end
+    observed(end+1,:) = {flat(1)-starts(1),flat(2)-starts(1),assessment}; %#ok<AGROW>
+    if assessment~="synchronous", continue, end
     flatlines(end+1,:) = flat-starts(1); %#ok<AGROW>
     if strcmp(trigger_mode,'leading'), continue, end
     if before==after
@@ -107,7 +117,7 @@ function ok = positive_scalar(x)
 ok = isnumeric(x) && isreal(x) && isscalar(x) && isfinite(x) && x>0;
 end
 
-function runs = shared_runs(signals,rate,start,stop)
+function runs = shared_runs(signals,rate,start,stop,minimum_sec)
 fs = rate(1);
 first = 1+ceil(start*fs);
 last = floor(stop*fs);
@@ -128,67 +138,39 @@ for a = first:block:last-1
 end
 % Join runs across blocks. Index i denotes equality of samples i and i+1.
 edges = diff([false;same;false]);
-runs = ([find(edges==1)-1 find(edges==-1)]+first-1)/fs;
+frames = [find(edges==1)-1 find(edges==-1)];
+% A native ECG interval can start and end between scalp frames. Retain
+% one frame of slack here, then enforce the exact duration on native edges.
+keep = diff(frames,1,2)>=minimum_sec*fs-1;
+runs = (frames(keep,:)+first-1)/fs;
 end
 
-function edge = native_edges(x,fs,seed,start,stop)
+function [edge,active] = native_edges(x,fs,seed,start,stop)
 % Extend each side from the shared samples to this lead's actual edge.
-% One extra native sample on each end accommodates a fractional ECG frame.
-edge = [NaN NaN];
+% Allow a fractional frame plus the one-second lead synchrony tolerance.
+edge = seed;
+active = true;
+limits = [1+ceil(start*fs) 1+floor(stop*fs)];
 for side = 1:2
     direction = 2*side-3;
     inner = round(seed(side)*fs)+(side==1);
-    idx = inner+direction*(1:fs+2);
-    idx = idx(idx>=1 & idx<=numel(x));
+    idx = inner+direction*(1:fs+fs/256);
+    idx = idx(idx>=limits(1) & idx<=limits(2));
     change = find(x(idx)~=x(inner),1);
-    if isempty(change), return, end
-    flank = idx(change)+direction*(0:fs-1);
-    if min(flank)<1+ceil(start*fs) || max(flank)>1+floor(stop*fs), return, end
-    y = x(flank);
-    if any(~isfinite(y)) || all(y==y(1)), return, end
+    if isempty(change)
+        % This lead was already flat or has yet to recover. Its observed
+        % extent suffices to locate the intersection with the other leads.
+        edge(side) = seed(side)+direction*numel(idx)/fs;
+        active = false;
+        continue
+    end
     edge(side) = (idx(change)-(side-1))/fs;
-end
-end
-
-function scale = scalp_scale(h)
-% Use the same one-code clipping tolerance as measure_physiology_lags.
-scale = [];
-if ~all(isfield(h,{'physical_min','physical_max','digital_min','digital_max'})), return, end
-lo = [h.physical_min]';
-hi = [h.physical_max]';
-span = [h.digital_max]'-[h.digital_min]';
-if numel(lo)~=numel(h) || numel(hi)~=numel(h) || numel(span)~=numel(h) || ...
-        any(~isfinite([lo;hi;span])) || any(hi<=lo | span<=0)
-    return
-end
-step = (hi-lo)./span;
-scale = [lo+1.1*step hi-1.1*step step];
-end
-
-function ok = working_scalp(signals,fs,edges,flat,scale)
-% A saturated montage or a single common trace repeated on every scalp
-% channel also creates many exact plateaus. Check spatial variation in
-% the same one-second flanks, independent of the length of the freeze.
-n = size(scale,1);
-level = zeros(n,1);
-for c = 1:n
-    level(c) = signals{c}(1+ceil(flat(1)*fs));
-end
-ok = false;
-if all(level<=scale(:,1) | level>=scale(:,2)), return, end
-samples = zeros(n,fs);
-for a = [floor(min(edges(:,1))*fs)-fs ceil(max(edges(:,2))*fs)]
-    for c = 1:n
-        samples(c,:) = signals{c}(a+(1:fs));
+    flank = idx(change)+direction*(0:fs-1);
+    if min(flank)<limits(1) || max(flank)>limits(2)
+        active = false;
+        continue
     end
-    spread = max(samples,[],1)-min(samples,[],1);
-    % Subtracting converted voltages can put a one-code difference just
-    % above one step. Restore integer distances on a common ADC grid.
-    step = max(scale(:,3));
-    if all(scale==scale(1,:),'all')
-        spread = round(spread/step)*step;
-    end
-    if ~all(isfinite(samples),'all') || median(spread)<=step, return, end
+    y = x(flank);
+    if any(~isfinite(y)) || all(y==y(1)), active = false; end
 end
-ok = true;
 end

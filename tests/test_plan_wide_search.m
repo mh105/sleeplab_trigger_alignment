@@ -17,8 +17,8 @@ verifyLessThanOrEqual(testCase,plan.centers(end),11785)
 verifyEmpty(testCase,plan_wide_search([],w,c,s,u))
 % Duration relative to the gap does not govern the retry. The empty
 % ordinary tail and the independent post-gap measurements still do.
-brief = plan_wide_search([10001 10001.25],w,c,s,u);
-verifyEqual(testCase,brief.restart{:,:},[1 2 10001 10001.25 10000 10600])
+brief = plan_wide_search([10001 10002],w,c,s,u);
+verifyEqual(testCase,brief.restart{:,:},[1 2 10001 10002 10000 10600])
 verifyNotEmpty(testCase,plan_wide_search(flat(1,:),w,c,s,u))
 verifyEmpty(testCase,plan_wide_search([flat;12000 12500],w,c,s,u))
 verifyEmpty(testCase,plan_wide_search(flat,w,c,s,[0 10000;0 6000]))

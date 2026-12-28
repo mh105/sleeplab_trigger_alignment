@@ -232,15 +232,15 @@ end
 % 4.4) Measure on each trigger clock. No measurement or filter crosses a break.
 n_segments = height(matched_segments);
 report_base = cell(n_segments,1);
-[restarts,flatlines] = detect_edf_restarts(matched_segments,edf_input,header_all, ...
+[restarts,flatlines,observed] = detect_edf_restarts(matched_segments,edf_input,header_all, ...
     signalHeader_all,signalCell_all,trigger_mode);
 origin = (matched_segments.edf_start_sample(1)-1)/trigger_Fs;
-if ~isempty(flatlines)
-    fprintf('\n*** Detected %d simultaneous clinical EDF flatline(s). ***\n',size(flatlines,1))
-    physical = array2table(flatlines,'VariableNames',{'flat_start_sec','flat_end_sec'});
-    disp(physical,false)
-    writetable(physical,[recording_base '_clinical_flatlines.csv'])
-    if trigger_mode=="leading"
+if ~isempty(observed)
+    fprintf('\nClinical EDF flatlines lasting at least 1 s: %d observed, %d synchronous.\n', ...
+        height(observed),size(flatlines,1))
+    disp(observed,false)
+    writetable(observed,[recording_base '_clinical_flatlines.csv'])
+    if trigger_mode=="leading" && ~isempty(flatlines)
         error('align_recordings:LeadingClinicalOutage', ...
             'Clinical EDF interruption without continuous paired triggers. Review required.')
     end

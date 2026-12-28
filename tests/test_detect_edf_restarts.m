@@ -49,7 +49,7 @@ function testRequiresMatchedSupportInContinuousMode(testCase)
 args = fixture([70 199]);
 args{6} = "leading";
 [empty,flat] = detect_edf_restarts(args{:});
-verifyEqual(testCase,flat,[70 199]-10.125)
+verifyEmpty(testCase,flat)
 verifySize(testCase,empty,[0 6])
 verifyClass(testCase,empty.flat_start_sec,'double')
 args{6} = "continuous";
@@ -57,6 +57,21 @@ args{1}.edf_start_sample(2) = args{1}.edf_end_sample(1);
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 args{1}(2,:) = [];
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
+end
+
+function testOnlyInsideActualPairedTime(testCase)
+% 10.125 s is the first measured pulse. A projected tail ending at
+% 390 s must not extend the search beyond the actual final pair at 80 s.
+args = fixture([3 6;25 26;90 93;220 222;393 395]);
+[~,runs] = detect_edf_restarts(args{:});
+verifyEqual(testCase,runs,[25 26;90 93;220 222]-10.125)
+args{6} = "leading";
+args{1}(2,:) = [];
+args{1}.edf_end_sample = 1+390*128;
+args{1}.last_pair_sec = 80-10.125;
+[found,runs] = detect_edf_restarts(args{:});
+verifyEmpty(testCase,found)
+verifyEqual(testCase,runs,[25 26]-10.125)
 end
 
 function testShortOutageIndependentOfPulsePlacement(testCase)
@@ -75,9 +90,9 @@ verifyEqual(testCase,flatlines,[102 107;180 181]-10.125)
 verifyEqual(testCase,found{:,:},[1 2 [102 181 100 200]-10.125])
 end
 
-function testTwoFramesAcrossBlockBoundaryAndNativeECG(testCase)
+function testOneSecondAcrossBlockBoundaryAndNativeECG(testCase)
 edge = 310.125;
-flat = [125 125+2/256;edge-1/256 edge+1/256];
+flat = [125 126;edge-.5 edge+.5];
 args = fixture(flat);
 [found,runs] = detect_edf_restarts(args{:});
 verifyEqual(testCase,runs,flat-10.125)
@@ -85,6 +100,19 @@ verifyEqual(testCase,found{:,:},[1 2 [flat(1,:) 100 200]-10.125;2 2 [flat(2,:) f
 % The 512 Hz lead changes only at a sample between scalp observations.
 args{5}{end}(125*512+2) = 9;
 args{5}{7}(edge*256) = 3;
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+end
+
+function testDurationIsSharedNativeTime(testCase)
+% The ECG begins and ends a half frame later. Its exact 1 s overlap
+% contains only 255 complete scalp frames.
+args = fixture([60 61+1/256]);
+args{5}{end}(60*512+1) = 1234;
+args{5}{end}(61*512+2) = 1234;
+[~,runs] = detect_edf_restarts(args{:});
+verifyEqual(testCase,runs,[60 61]+1/512-10.125)
+% Lose just one native ECG sample of overlap.
+args{5}{end}(61*512+1) = 1234;
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
@@ -142,46 +170,24 @@ args{5}{2}(154*256+1) = args{5}{2}(154*256+1)+1e-8;
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
-function testCalibrationAndSimultaneousClipping(testCase)
-args = fixture([150 150.25]);
-for c = 1:13
-    args{4}(c).physical_min = -32768;
-    args{4}(c).digital_min = -32768;
-    args{4}(c).physical_max = 32767;
-    args{4}(c).digital_max = 32767;
-end
-% During calibration every scalp channel carries the same staircase.
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
-for c = 1:12
-    args{5}{c} = mod(args{5}{c},1000)+10*c;
-    args{5}{c}(150*256+(1:64)) = 0;
-end
-% A true zero hold with active flanks qualifies.
-verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
-for c = 1:12
-    args{5}{c}(150*256+(1:64)) = -32768;
-end
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
+function testIgnoreSubsecondRepeatsEvenInTriggerGap(testCase)
+args = fixture([42 42+2/256;120 120.25;185 186-1/256;315 316-1/256]);
+[found,runs,observed] = detect_edf_restarts(args{:});
+verifyEmpty(testCase,found)
+verifyEmpty(testCase,runs)
+verifyEmpty(testCase,observed)
 end
 
-function testOneCodeSpreadAfterPhysicalConversion(testCase)
-args = fixture([150 150+2/256]);
-step = 2930/65535;
-% One code of channel variation in an otherwise identical calibration
-% trace. In floating point, the converted difference can exceed step.
-verifyGreaterThan(testCase,2001*step-2000*step,step)
-for c = 1:12
-    args{4}(c).physical_min = -1465;
-    args{4}(c).physical_max = 1465;
-    args{4}(c).digital_min = -32768;
-    args{4}(c).digital_max = 32767;
-    args{5}{c} = step*(2000+mod(c,2)+2*mod(1:400*256,2));
-    args{5}{c}(150*256+(1:2)) = 0;
-end
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
-% A larger signal difference on the same grid must remain detectable.
-args{5}{1} = args{5}{1}+2*step;
-verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
+function testReportLongerECGClippingWithoutRestart(testCase)
+% As in sas_011, one prolonged ECG rail overlaps two shorter scalp holds.
+flat = [50 51.25;55 56.125];
+args = fixture(flat);
+args{5}{end}(42*512+1:57*512) = 32767;
+[found,runs,observed] = detect_edf_restarts(args{:});
+verifyEmpty(testCase,found)
+verifyEmpty(testCase,runs)
+verifyEqual(testCase,observed{:,1:2},flat-10.125)
+verifyEqual(testCase,observed.assessment,repmat("different onset or recovery",2,1))
 end
 
 function testInvalidMetadataCannotConfirmRestart(testCase)

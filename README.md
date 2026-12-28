@@ -800,19 +800,18 @@ The following conservative thresholds are provisional.
 
 1. All 13 original clinical channels (Fp1/2, F3/4, C3/4, O1/2, M1/2,
    E1/2 and ECG II) must be exactly constant together. Each can hold a
-   different value. The detector tests every adjacent pair of 256 Hz
-   frames, including all native ECG samples in each frame. Two equal
-   frames suffice. There is no minimum duration in seconds or minimum
-   fraction of a trigger gap. Onset and recovery must each agree within
-   one second across channels. Each lead must vary and have finite
-   samples in the second immediately before and after its flatline.
-   With EDF voltage limits available, exclude simultaneous scalp saturation
-   and periods with a common trace on all scalp leads. The median voltage
-   spread across scalp leads must exceed one digitization step in each
-   one-second flank.
+   different value. Require at least **1 second of simultaneous flatline**
+   between the first and last paired triggers, including all native ECG
+   samples. Measure the common interval after resolving the lead-specific
+   edges at their original sampling rates. Onset and recovery must each
+   agree within one second across channels. Each lead must vary and have
+   finite samples in the second immediately before and after its flatline.
+   Leading mode uses the last measured pair as the detection limit.
+   Physiological checks still cover the projected tail.
 
    An outage can occur inside a segment or overlap any part of the gap
-   between two adjacent segments. Multiple outages in one unmatched gap
+   between two adjacent segments. There is no minimum fraction of the
+   trigger gap to cover. Multiple outages in one unmatched gap
    can establish only one net change. A flatline spanning multiple gaps
    produces a warning and cannot independently authorize a change.
    Omit measurement windows whose inputs or filter padding overlap the
@@ -1794,8 +1793,11 @@ corroborating pairs and local residuals on the recording clock. Times
 start at the first paired EDF pulse. The extra `step4_3_auxiliaryNN.png`
 figure shows the trigger discrepancy and local physiological checks.
 
-For a potential EDF restart, `_clinical_flatlines.csv` records individual
-physical outages. `_restart_candidates.csv` records each proposed timing
+The log and `_clinical_flatlines.csv` record every shared clinical flatline
+lasting at least one second inside the paired interval. The assessment
+distinguishes synchronized loss from differing onset or recovery times
+and insufficient flank activity. Only synchronized outages qualify for
+restart fitting or a wide search. `_restart_candidates.csv` records each proposed timing
 boundary and the associated gap in seconds since the first paired EDF pulse. Equal
 `before_segment` and `after_segment` identify a clinical outage inside one
 trigger segment. In this case the gap times are the flatline edges. The MAT
