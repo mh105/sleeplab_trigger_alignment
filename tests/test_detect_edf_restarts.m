@@ -48,7 +48,8 @@ end
 function testRequiresMatchedSupportInContinuousMode(testCase)
 args = fixture([70 199]);
 args{6} = "leading";
-empty = detect_edf_restarts(args{:});
+[empty,flat] = detect_edf_restarts(args{:});
+verifyEqual(testCase,flat,[70 199]-10.125)
 verifySize(testCase,empty,[0 6])
 verifyClass(testCase,empty.flat_start_sec,'double')
 args{6} = "continuous";
@@ -58,24 +59,44 @@ args{1}(2,:) = [];
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
-function testExactCoverageDurationAndEdgeLimits(testCase)
-args = fixture([120 200]);
-verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
-args = fixture([120.125 200]);
-verifyWarning(testCase,@()detect_edf_restarts(args{:}),'detect_edf_restarts:AmbiguousGap')
+function testShortOutageIndependentOfPulsePlacement(testCase)
+% Replicate the 47 s outage inside the ~140 s gap in sas_004.
+args = fixture([112 159]);
+args{1}.edf_end_sample(1) = 1+60*128;
 [found,flatlines] = detect_edf_restarts(args{:});
-verifyEmpty(testCase,found)
-verifyEqual(testCase,flatlines,[120.125 200]-10.125)
+verifyEqual(testCase,found{:,:},[1 2 [112 159 60 200]-10.125])
+verifyEqual(testCase,flatlines,[112 159]-10.125)
+end
+
+function testRepeatedLossInsideOneUnmatchedGap(testCase)
+args = fixture([102 107;180 181]);
+[found,flatlines] = detect_edf_restarts(args{:});
+verifyEqual(testCase,flatlines,[102 107;180 181]-10.125)
+verifyEqual(testCase,found{:,:},[1 2 [102 181 100 200]-10.125])
+end
+
+function testTwoFramesAcrossBlockBoundaryAndNativeECG(testCase)
+edge = 310.125;
+flat = [125 125+2/256;edge-1/256 edge+1/256];
+args = fixture(flat);
+[found,runs] = detect_edf_restarts(args{:});
+verifyEqual(testCase,runs,flat-10.125)
+verifyEqual(testCase,found{:,:},[1 2 [flat(1,:) 100 200]-10.125;2 2 [flat(2,:) flat(2,:)]-10.125])
+% The 512 Hz lead changes only at a sample between scalp observations.
+args{5}{end}(125*512+2) = 9;
+args{5}{7}(edge*256) = 3;
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+end
+
+function testPartialNativeEdges(testCase)
 args = fixture([190 200]);
-args{1}.edf_end_sample(1) = 1+190*128;
-verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
-% Every channel has to contribute a full 10 seconds of shared flatline.
 args{5}{1}(190*256+1) = 9;
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
+found = detect_edf_restarts(args{:});
+verifyEqual(testCase,found.flat_start_sec,190+1/256-10.125)
 args = fixture([230 240]);
-verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
 args{5}{end}(230*512+1) = 9;
-verifyEmpty(testCase,detect_edf_restarts(args{:}))
+found = detect_edf_restarts(args{:});
+verifyEqual(testCase,found.flat_start_sec,230+1/512-10.125)
 args = fixture([90 210]);
 args{5}{end}(90*512+(1:512)) = 1:512;
 found = detect_edf_restarts(args{:});
@@ -92,8 +113,8 @@ verifyWarning(testCase,@()detect_edf_restarts(args{:}),'detect_edf_restarts:Ambi
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 
-function testNoUnrelatedShortOrPartialLoss(testCase)
-for limits = [0 10;8 70;105 125;0 200;90 400;230 239.875;368 398]'
+function testNoUnmatchedOrPartialLoss(testCase)
+for limits = [0 10;8 70;0 200;90 400;368 398]'
     args = fixture(limits.');
     verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
@@ -118,6 +139,28 @@ args{5}{end}(199*512+(1:512)) = NaN;
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 args = fixture([70 199]);
 args{5}{2}(154*256+1) = args{5}{2}(154*256+1)+1e-8;
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+end
+
+function testCalibrationAndSimultaneousClipping(testCase)
+args = fixture([150 150.25]);
+for c = 1:13
+    args{4}(c).physical_min = -32768;
+    args{4}(c).digital_min = -32768;
+    args{4}(c).physical_max = 32767;
+    args{4}(c).digital_max = 32767;
+end
+% During calibration every scalp channel carries the same staircase.
+verifyEmpty(testCase,detect_edf_restarts(args{:}))
+for c = 1:12
+    args{5}{c} = mod(args{5}{c},1000)+10*c;
+    args{5}{c}(150*256+(1:64)) = 0;
+end
+% A true zero hold with active flanks qualifies.
+verifyEqual(testCase,height(detect_edf_restarts(args{:})),1)
+for c = 1:12
+    args{5}{c}(150*256+(1:64)) = -32768;
+end
 verifyEmpty(testCase,detect_edf_restarts(args{:}))
 end
 

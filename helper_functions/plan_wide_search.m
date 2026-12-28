@@ -28,7 +28,7 @@ gap = flat;
 if i~=j
     gap = [stops(i) starts(j)];
     overlap = min(flat(2),gap(2))-max(flat(1),gap(1));
-    if overlap<0.8*diff(gap), return, end
+    if overlap<=0, return, end
 end
 left = min(gap(1),flat(1));
 right = max(gap(2),flat(2));

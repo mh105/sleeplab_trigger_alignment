@@ -235,9 +235,19 @@ report_base = cell(n_segments,1);
 [restarts,flatlines] = detect_edf_restarts(matched_segments,edf_input,header_all, ...
     signalHeader_all,signalCell_all,trigger_mode);
 origin = (matched_segments.edf_start_sample(1)-1)/trigger_Fs;
+if ~isempty(flatlines)
+    fprintf('\n*** Detected %d simultaneous clinical EDF flatline(s). ***\n',size(flatlines,1))
+    physical = array2table(flatlines,'VariableNames',{'flat_start_sec','flat_end_sec'});
+    disp(physical,false)
+    writetable(physical,[recording_base '_clinical_flatlines.csv'])
+    if trigger_mode=="leading"
+        error('align_recordings:LeadingClinicalOutage', ...
+            'Clinical EDF interruption without continuous paired triggers. Review required.')
+    end
+end
 if ~isempty(restarts)
     edf_input.clinical_outages_sec = origin+[restarts.flat_start_sec restarts.flat_end_sec];
-    fprintf('\n*** Found %d shared clinical EDF flatline(s). Checking offset changes. ***\n', ...
+    fprintf('Clinical restart boundaries to check for offset changes: %d.\n', ...
         height(restarts))
     disp(restarts,false)
     writetable(restarts,[recording_base '_restart_candidates.csv'])
