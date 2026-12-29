@@ -339,6 +339,30 @@ with diagnostic_files(clinical, summary["subject"], summary["run"]) as reports:
 Run `python -B -m unittest discover -s diagnostics` to test the Python checker.
 MATLAB alignment and extraction do not require Python.
 
+### Package previously aligned runs
+
+Use [pack_existing_runs](diagnostics/pack_existing_runs.m) to consolidate
+existing reports without recomputing alignment. Supply a table of subject
+codes and the timestamps of completed runs. The manifest should identify
+the exact log and diagnostics to use, even if several runs are present.
+
+```matlab
+addpath('helper_functions','diagnostics')
+% Example only. Replace the timestamp with the one in the alignment log.
+runs = table("sas_002","20261228_214044",'VariableNames',{'subject','run'});
+staging = tempname;
+mkdir(staging)
+files = pack_existing_runs(subject_root,runs,staging);
+```
+
+`subject_root` contains the subject folders, each with a `clinical` directory.
+The helper checks for matching successful logs, ranges and recording fits
+before creating any files. It leaves the originals in place. Verify each
+staged file with `verify_bundle` and the per-run diagnostic checksums from the
+original inventory. After installing each verified bundle, verify it again
+at its destination before retiring only the corresponding CSV and MAT files.
+Keep the EDFs, logs, PNGs, scoring files and other subject data in place.
+
 ## Pipeline, step by step
 
 ### 1. Load the EDF trigger channel
