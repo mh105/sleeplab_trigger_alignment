@@ -26,6 +26,8 @@ function [ figure_cleanup ] = align_recordings(subject_code, channel_overrides, 
 % Leading alignment requires full checks over projected trigger time.
 % The EDF timeline is retained even when auto shortens checks for a
 % continuous segment. Exclude any unvalidated tail from analysis.
+% A timestamped diagnostics HDF5 file holds all physiology and usable
+% range reports. Check the log for completion of the final EDF export.
 
 if nargin < 2 || isempty(channel_overrides)
     channel_overrides = {};
@@ -74,6 +76,9 @@ fn_eeg = fullfile(dataDir, subject_code, 'set', [subject_code '_sleep_ds500_Z3.s
 fn_edf = fullfile(dataDir, subject_code, 'clinical', [subject_code, '.edf']);
 clinical_directory = fileparts(fn_edf);
 execution_datetime = char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'));
+[recording_base,range_file,publish_diagnostics] = stage_alignment_diagnostics( ...
+    clinical_directory,subject_code,execution_datetime);
+diagnostic_cleanup = onCleanup(@() publish_diagnostics('partial'));
 alignment_log_file = fullfile(clinical_directory, [subject_code '_alignment_' execution_datetime '.log']);
 diary(alignment_log_file)
 diary_cleanup = onCleanup(@() diary('off'));
@@ -158,7 +163,6 @@ figure_cleanup{end+1} = save_and_track_alignment_figure(drift_plot, ...
 
 % The raw match and drift plots retain the two observed clocks. A verified
 % auxiliary-only interruption does not imply that either recording stopped.
-recording_base = fullfile(clinical_directory,[subject_code '_physiology_' execution_datetime]);
 trigger_label = trig_channel;
 if use_auto, trigger_label = auto_label; end
 auxiliary = detect_auxiliary_outages(matched_segments,edf_input,header_all, ...
@@ -219,9 +223,8 @@ range_report.recording_timing = repmat("pending",height(matched_segments),1);
 range_report.timing_error = strings(height(matched_segments),1);
 range_report.first_matched_edf_sample = 1+(matched_segments.edf_start_sample-1)*(edf_Fs/trigger_Fs);
 range_report.last_matched_edf_sample = 1+(matched_segments.edf_end_sample-1)*(edf_Fs/trigger_Fs);
-range_file = fullfile(clinical_directory,[subject_code '_usable_range_' execution_datetime '.csv']);
 writetable(range_report,range_file)
-fprintf('Usable ranges from each first matched trigger saved to %s\n',range_file)
+fprintf('Usable ranges from each first matched trigger (diagnostics group /usable_range)\n')
 disp(range_report,false)
 if trigger_mode == "leading" && ~isequal(usable_intervals,[0 matched_segments.edf_duration_sec])
     error('align_recordings:IncompleteLeadingRange', ...
@@ -967,6 +970,8 @@ figure_cleanup{end + 1} = save_and_track_alignment_figure(sanity_figure_handle, 
 mark_step_done(9);
 
 %% Save aligned EDF file
+% Finish and verify all reports before replacing an existing EDF.
+publish_diagnostics('complete')
 edfFN = strrep(fn_edf, '.edf', '_aligned.edf');
 blockEdfWrite(edfFN, header_all, signalHeader_all, signalCell_final);
 mark_step_done(10);
