@@ -276,11 +276,68 @@ The pipeline selects `continuous` or `leading` automatically. The
 decision. Shortened ranges are supported for continuous segments. Leading
 alignment requires full-range physiological checks to validate the projection.
 
-The function prints a progress checklist, writes a timestamped log and
-saves diagnostic PNGs in the subject's `clinical` directory. Full runs also
-write the aligned EDF there. With no captured output, the figures close before the
+The function prints a progress checklist and saves a timestamped log, diagnostic
+PNGs and [one HDF5 diagnostics file](#read-the-hdf5-diagnostics) in the subject's
+`clinical` directory. Full runs also write the aligned EDF there.
+With no captured output, the figures close before the
 function returns. Capturing `figure_cleanup` keeps them open until that value is
 cleared.
+
+### Read the HDF5 diagnostics
+
+`<subject>_diagnostics_YYYYMMDD_HHMMSS.h5` uses the same timestamp as the
+alignment log. Each table occupies one group with one dataset per column.
+The examples assume `file` points to a specific run.
+
+```matlab
+addpath('helper_functions')
+limits = read_alignment_diagnostics(file,'/usable_range');
+windows = read_alignment_diagnostics(file,'/recording/windows');
+triggers = read_alignment_diagnostics(file,'/segments/01/triggers');
+delays = h5read(file,'/recording/delivered/delay_sec');
+```
+
+| Group | Contents |
+| --- | --- |
+| `/usable_range` | Segment limits, timing status and final usable sample bounds |
+| `/recording/<report>` | Recording-wide tables, including any optional checks performed |
+| `/segments/NN/<report>` | One segment's windows, triggers, channel checks, interruptions or delivered measurements |
+| `/source_csv/<filename>` | Exact bytes of each original CSV, including empty tables with headers |
+| `/matlab/<filename>` | Exact bytes of the original MAT files, including nested fit and delivery structures |
+
+The root attributes record `schema_version` (1), `subject`, `run` and `stage`.
+Table attributes give `source_file`, `rows` and `column_order` (JSON). Numeric
+columns use doubles at the precision of the exported CSV. The MATLAB reader
+handles text padding and empty tables. Optional reports appear only when
+the corresponding check ran. Use the MAT attachments for native types and
+full precision. To recover the original files into a new directory, run
+`paths = extract_alignment_diagnostics(file,tempname);`. The helper verifies
+the attachments against their SHA-256 checksums before writing them.
+
+The pipeline stages the reports in a private directory. Before EDF export it
+verifies the HDF5 contents, publishes the bundle and removes the working copies.
+`stage=complete` means the diagnostic reports finished. Check the matching log
+and EDF to confirm successful export. If alignment stops after generating
+evidence, the pipeline tries to save `stage=partial` and retains the original
+error. A failure before the first report leaves no bundle. If packaging itself
+fails, the warning gives the location of the retained working files.
+
+For independent Python checks, install `h5py` and `numpy` in your Python
+environment. From the repository root, batch tools can read a selected run
+in either layout. Only diagnostic files are materialized in the temporary
+directory. Continue reading EDFs, figures and logs from `clinical`.
+
+```python
+from diagnostics.diagnostics import diagnostic_files, verify_bundle
+
+summary = verify_bundle(file)  # Also accepts expected_hashes={original_name: sha256, ...}.
+with diagnostic_files(clinical, summary["subject"], summary["run"]) as reports:
+    ranges = next(reports.glob("*_usable_range_*.csv"))
+    # Read the original CSVs and MAT files here before temporary cleanup.
+```
+
+Run `python -B -m unittest discover -s diagnostics` to test the Python checker.
+MATLAB alignment and extraction do not require Python.
 
 ## Pipeline, step by step
 
@@ -678,6 +735,7 @@ showing the source measurements, number of abnormal channels and cutoff.
 The timestamp identifies the run even if an earlier warning plot remains.
 Every run reaching range selection records the requested mode, segment
 duration, selected limits and automatic shortening decision in
+`/usable_range` in the diagnostics file. The bundle also preserves
 `<subject>_usable_range_<timestamp>.csv`. Step 7 adds the one-based,
 inclusive sample bounds on the 256 Hz EDF grid after edge losses. Check
 the matching log for successful completion before using this file.
@@ -1717,8 +1775,9 @@ block export. The pipeline never guesses a sample edit inside a gap.
 
 #### Review the timing evidence
 
-Files with prefix `<subject>_physiology_<timestamp>` include the following
-recording-wide results.
+The suffixes below refer to files preserved inside the bundle with prefix
+`<subject>_physiology_<timestamp>`. For a CSV such as `_windows.csv`,
+the queryable table is `/recording/windows`.
 
 | Suffix | Contents |
 | --- | --- |
@@ -1823,7 +1882,8 @@ and confirmed reference counts and the local `physiology_status`. A
 one or two confirmations. Check `recording_timing` and `timing_error` for
 the overall timing decision and the log for final EDF export.
 
-Review the following files in `clinical` for each segment.
+Review each segment under `/segments/NN`. The preserved CSV with no
+suffix after `segNN` maps to `windows`. Other table names follow the suffix.
 
 - `<subject>_physiology_<timestamp>_segNN.csv` records elapsed seconds from
   the segment start, source pair, delay in seconds, signed peak, nearby and
@@ -2288,7 +2348,7 @@ When its output is captured, `align_recordings` returns cleanup guards that keep
 the QA figures open until that output is cleared. With no captured output, its
 figures close before the function returns. Full runs produce the aligned
 EDF, `<subject_code>_alignment_YYYYMMDD_HHMMSS.log`, step-numbered
-alignment-check PNGs and physiological timing reports.
+alignment-check PNGs and one `<subject_code>_diagnostics_YYYYMMDD_HHMMSS.h5` file.
 If the aligned EDF already exists, the writer writes over
 it in place. PNG names do not include the log's run timestamp, so archive or
 remove the earlier `<subject_code>_alignment_check_*.png` set before rerunning;
@@ -2404,6 +2464,7 @@ the resulting EDF in the intended clinical viewer before downstream use.
 ```text
 align_recordings.m       Main ten-stage orchestration entry point
 helper_functions/        Trigger, segment, resampling, detection, substitution, and QA helpers
+diagnostics/             Independent bundle verification and batch QC support
 tests/                   MATLAB unit tests with primarily synthetic fixtures
 ```
 
